@@ -19,6 +19,7 @@ ordering manifest.
 | 8 | `migrations/004_supply_events.sql` | **Applied in Phase 4** — supply calendar table for dispatcher |
 | 9 | `migrations/005_pipeline_ops_control_plane.sql` | Central batch job catalog, incidents, and remediation audit |
 | 10 | `migrations/006_pipeline_ops_stale_running_kind.sql` | Add `stale_running` to `pipeline_ops.incidents` kind check constraint |
+| 11 | `migrations/007_retrieval_chunks_fts_index.sql` | GIN full-text index on `research_retrieval_chunks` for canonical analyst `research_search` |
 
 ## Drop (do not port)
 
@@ -48,3 +49,4 @@ Uses `RESEARCH_PARSER_DATABASE_URL` or `NEXUS_DATABASE_URL` (default
 | `004_supply_events.sql` | **Applied in Phase 4** — supply calendar events |
 | `005_pipeline_ops_control_plane.sql` | Central batch job catalog, incidents, and remediation audit |
 | `006_pipeline_ops_stale_running_kind.sql` | Add `stale_running` to `chk_pipeline_ops_incident_kind` (matches live Mac mini DB) |
+| `007_retrieval_chunks_fts_index.sql` | GIN full-text index on `research_retrieval_chunks` for analyst `research_search` |
