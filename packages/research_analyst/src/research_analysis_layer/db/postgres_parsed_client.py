@@ -6,6 +6,7 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from research_analysis_layer.db.parsed_db_client import ParsedDbClient
 from research_analysis_layer.models.document_models import (
@@ -215,17 +216,17 @@ class PostgresParsedDbClient(ParsedDbClient):
     def insert_economic_event_forecasts(self, payload: list[dict]) -> int:
         if not payload:
             return 0
-        columns = sorted(payload[0].keys())
-        placeholders = ", ".join(["%s"] * len(columns))
-        column_sql = ", ".join(columns)
         query = (
-            f"INSERT INTO economic_event_forecasts ({column_sql}) "
-            f"VALUES ({placeholders})"
+            "INSERT INTO economic_event_forecasts (research_id, payload) "
+            "VALUES (%s, %s)"
         )
         with self._connect() as conn:
             with conn.transaction():
                 for row in payload:
-                    conn.execute(query, tuple(row[column] for column in columns))
+                    research_id = row.get("research_id")
+                    if research_id is None:
+                        research_id = row.get("parsed_research_id")
+                    conn.execute(query, (research_id, Jsonb(row)))
         return len(payload)
 
 

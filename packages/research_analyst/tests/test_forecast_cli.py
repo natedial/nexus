@@ -293,6 +293,80 @@ class ForecastCliTest(unittest.TestCase):
         )
         payload = json.loads(buffer.getvalue())
         self.assertEqual(payload["uploaded_count"], 1)
+
+    def test_upload_forecasts_treats_postgres_unique_violation_as_conflict(self) -> None:
+        import psycopg
+
+        pipeline = StubPipeline()
+        pipeline.store.list_forecast_candidates_result = [
+            ForecastCandidateRecord(
+                id=12,
+                research_id=502,
+                file_id="file-502",
+                document_hash="hash-502",
+                source="Goldman Sachs",
+                source_date="2026-03-31",
+                document_name="ADP Preview",
+                document_link=None,
+                chunk_order=1,
+                assertion_order=1,
+                assertion_text="ADP preview",
+                summary_text="ADP preview",
+                evidence_text="ADP preview",
+                indicator_key="us_adp_employment_change",
+                event_name="ADP Employment Change",
+                country="US",
+                period_text="Mar",
+                release_date="2026-04-01",
+                forecast_type="point",
+                forecast_value_numeric=40.0,
+                forecast_value_low=None,
+                forecast_value_high=None,
+                forecast_value_text="40",
+                forecast_unit="jobs",
+                qualifier_text=None,
+                extraction_confidence="high",
+                match_status="matched_exact",
+                matched_economic_event_id="99",
+                matched_calendar_release_id=None,
+                matched_calendar_source="economic_events",
+                review_status="approved",
+                review_notes=None,
+                upload_status="not_uploaded",
+                uploaded_at=None,
+                created_run_id=14,
+            )
+        ]
+
+        class UniqueViolationClient(StubParsedDbClient):
+            def insert_economic_event_forecasts(self, payload):
+                self.uploaded_payload.extend(payload)
+                raise psycopg.errors.UniqueViolation("duplicate key value")
+
+        pipeline.parsed_db_client = UniqueViolationClient()
+        buffer = io.StringIO()
+
+        with patch("research_analysis_layer.main.build_app", return_value=pipeline):
+            with redirect_stdout(buffer):
+                exit_code = command_upload_forecasts(
+                    make_settings(),
+                    limit=25,
+                )
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(
+            pipeline.store.upload_result_calls,
+            [
+                {
+                    "candidate_id": 12,
+                    "upload_status": "uploaded",
+                    "review_status": "uploaded",
+                    "review_notes": "already_uploaded_conflict",
+                }
+            ],
+        )
+        payload = json.loads(buffer.getvalue())
+        self.assertEqual(payload["uploaded_count"], 1)
         self.assertEqual(payload["failed_count"], 0)
 
     def test_sync_forecasts_extracts_and_uploads_approved_matches(self) -> None:

@@ -18,6 +18,7 @@ ordering manifest.
 | 7 | `migrations/003_pipeline_ops_schema.sql` | **Applied in Phase 4** — `pipeline_ops` schema |
 | 8 | `migrations/004_supply_events.sql` | **Applied in Phase 4** — supply calendar table for dispatcher |
 | 9 | `migrations/005_pipeline_ops_control_plane.sql` | Central batch job catalog, incidents, and remediation audit |
+| 10 | `migrations/006_pipeline_ops_stale_running_kind.sql` | Add `stale_running` to `pipeline_ops.incidents` kind check constraint |
 
 ## Drop (do not port)
 
@@ -46,3 +47,4 @@ Uses `RESEARCH_PARSER_DATABASE_URL` or `NEXUS_DATABASE_URL` (default
 | `003_pipeline_ops_schema.sql` | **Applied in Phase 4** — pipeline operations event schema and projections |
 | `004_supply_events.sql` | **Applied in Phase 4** — supply calendar events |
 | `005_pipeline_ops_control_plane.sql` | Central batch job catalog, incidents, and remediation audit |
+| `006_pipeline_ops_stale_running_kind.sql` | Add `stale_running` to `chk_pipeline_ops_incident_kind` (matches live Mac mini DB) |

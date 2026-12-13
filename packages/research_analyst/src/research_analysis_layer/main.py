@@ -1063,6 +1063,16 @@ def _extract_forecasts_report(
     }
 
 
+def _is_duplicate_upload_conflict(exc: Exception) -> bool:
+    if isinstance(exc, HTTPError) and exc.code == 409:
+        return True
+    try:
+        import psycopg
+    except ImportError:
+        return False
+    return isinstance(exc, psycopg.errors.UniqueViolation)
+
+
 def _upload_forecasts_report(
     pipeline: RunBatchPipeline,
     *,
@@ -1088,7 +1098,7 @@ def _upload_forecasts_report(
             )
             uploaded_count += 1
         except Exception as exc:  # pragma: no cover - network exercised via CLI
-            if isinstance(exc, HTTPError) and exc.code == 409:
+            if _is_duplicate_upload_conflict(exc):
                 pipeline.store.mark_forecast_upload_result(
                     candidate_id=candidate.id,
                     upload_status="uploaded",
