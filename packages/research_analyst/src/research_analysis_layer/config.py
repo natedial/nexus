@@ -175,7 +175,10 @@ class Settings:
     promotion_gate_floor_divergence_grounded: float = 0.0
     promotion_gate_floor_divergence_attributed: float = 0.0
     promotion_gate_floor_consensus_multi_source: float = 0.0
-    # Shadow decision-model providers (eval/CLI only in PR2).
+    # Shadow decision-model classification (off by default).
+    decision_shadow_mode: str = "off"
+    decision_shadow_batch_size: int = 8
+    decision_shadow_dir: Path | None = None
     decision_model_provider: str = "fake"
     jev_enabled: bool = False
     jev_api_key: str | None = None
@@ -332,6 +335,15 @@ class Settings:
             ),
             promotion_gate_floor_consensus_multi_source=_env_float(
                 "PROMOTION_GATE_FLOOR_CONSENSUS_MULTI_SOURCE", 0.0
+            ),
+            decision_shadow_mode=(
+                env("DECISION_SHADOW_MODE", "off") or "off"
+            ).strip().lower(),
+            decision_shadow_batch_size=_env_int("DECISION_SHADOW_BATCH_SIZE", 8),
+            decision_shadow_dir=(
+                Path(env("DECISION_SHADOW_DIR"))
+                if env("DECISION_SHADOW_DIR")
+                else None
             ),
             decision_model_provider=(
                 env("DECISION_MODEL_PROVIDER", "fake") or "fake"
@@ -512,6 +524,17 @@ class Settings:
         ):
             if value < 0:
                 errors.append(f"invalid {label}: must be >= 0, received {value}")
+        shadow_mode = (self.decision_shadow_mode or "off").strip().lower()
+        if shadow_mode not in {"off", "shadow"}:
+            errors.append(
+                "invalid decision_shadow_mode: expected off or shadow, "
+                f"received {self.decision_shadow_mode!r}"
+            )
+        if self.decision_shadow_batch_size <= 0:
+            errors.append(
+                "invalid decision_shadow_batch_size: must be positive, "
+                f"received {self.decision_shadow_batch_size}"
+            )
         provider = (self.decision_model_provider or "fake").strip().lower()
         if provider not in {"fake", "jev"}:
             errors.append(

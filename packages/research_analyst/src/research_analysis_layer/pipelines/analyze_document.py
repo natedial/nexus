@@ -37,6 +37,7 @@ class AnalyzeDocumentPipeline:
         eval_trigger=None,
         referent_resolver=None,
         claim_resolver=None,
+        decision_shadow_runner=None,
     ):
         self.store = store
         self.chunker = chunker
@@ -51,6 +52,7 @@ class AnalyzeDocumentPipeline:
         self._eval_trigger = eval_trigger
         self.referent_resolver = referent_resolver
         self.claim_resolver = claim_resolver
+        self.decision_shadow_runner = decision_shadow_runner
 
     def run(
         self,
@@ -119,6 +121,15 @@ class AnalyzeDocumentPipeline:
                 analysis_version=self.analysis_version,
                 run_id=run_id,
             )
+
+            if self.decision_shadow_runner is not None:
+                self.decision_shadow_runner.run_for_document(
+                    run_id=run_id,
+                    analysis_version=self.analysis_version,
+                    document=document,
+                    chunks=chunks,
+                    assertions=assertions,
+                )
 
         round_summary = None
         if not skip_agents and self.round_executor is not None:
