@@ -2,11 +2,13 @@
 
 import argparse
 import os
+import resource
 import signal
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import psutil
 import structlog
 from apscheduler.schedulers import SchedulerNotRunningError
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -36,6 +38,16 @@ structlog.configure(
 )
 
 logger = structlog.get_logger()
+
+_MB = 1024 * 1024
+
+
+def _memory_snapshot() -> dict[str, int]:
+    """This process's resident and lifetime-peak memory in MB (not its children's)."""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # ru_maxrss is bytes on macOS, kilobytes on Linux.
+    peak_mb = peak // _MB if sys.platform == "darwin" else peak // 1024
+    return {"rss_mb": psutil.Process().memory_info().rss // _MB, "peak_rss_mb": peak_mb}
 
 
 class ResearchParserService:
@@ -99,14 +111,27 @@ class ResearchParserService:
             trigger_source=os.getenv("PIPELINE_OPS_TRIGGER_SOURCE", "scheduler"),
         )
         self.pipeline.begin_ops_run(run_key)
+        # Memory is recorded on every run so a creeping or spiking service shows
+        # up in pipeline_ops.runs.stats_json before the kernel kills it.
+        start_memory = _memory_snapshot()
+
+        def memory_stats() -> dict[str, int]:
+            end = _memory_snapshot()
+            return {
+                "rss_mb_start": start_memory["rss_mb"],
+                "rss_mb_end": end["rss_mb"],
+                "peak_rss_mb": end["peak_rss_mb"],
+            }
+
         try:
             processed = self.pipeline.run_once(since=self._since)
-            logger.info("Poll complete", processed_count=processed)
             failed = self.pipeline.ops_failed_count
+            stats = {"processed_count": processed, "failed_count": failed, **memory_stats()}
+            logger.info("Poll complete", **stats)
             self.ops.finish_run(
                 run_key,
                 status="degraded" if failed else "succeeded",
-                stats={"processed_count": processed, "failed_count": failed},
+                stats=stats,
                 exit_code=1 if failed else 0,
             )
         except Exception as exc:
@@ -114,6 +139,7 @@ class ResearchParserService:
             self.ops.finish_run(
                 run_key,
                 status="failed",
+                stats=memory_stats(),
                 error_text=exc.__class__.__name__,
                 exit_code=1,
             )
@@ -128,6 +154,13 @@ class ResearchParserService:
             poll_interval_minutes=self.settings.poll_interval_minutes,
             drive_folder=self.settings.google_drive_folder_id,
         )
+
+        # A previous process may have died mid-poll (e.g. killed under memory
+        # pressure), leaving its run "running" forever. Nothing else runs
+        # parser.poll on this host, so fail those orphans before starting new work.
+        recovered = self.ops.fail_interrupted_runs("parser.poll")
+        if recovered:
+            logger.warning("Failed interrupted poll runs from a previous process", count=recovered)
 
         # Catch up on recent files if configured
         if self._since is None and self.settings.catchup_days > 0:

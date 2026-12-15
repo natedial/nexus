@@ -111,17 +111,8 @@ class Pipeline:
             credentials_path=settings.google_credentials_path,
             folder_id=settings.google_drive_folder_id,
         )
-        self.docling_backend = DoclingBackend(do_ocr=False)
+        self.docling_backend = self._build_digital_backend(settings)
         self.docling_ocr_backend = None
-        try:
-            self.docling_backend._get_converter()
-            logger.info("Docling available", backend="docling")
-        except Exception as exc:
-            logger.warning(
-                "Docling unavailable; will fall back to local MinerU if enabled",
-                backend="docling",
-                error=str(exc),
-            )
         self.mineru_backend = None
         if settings.mineru_enabled:
             if settings.mineru_bin_path is None:
@@ -147,6 +138,32 @@ class Pipeline:
         self.state = StateStore(db_path=settings.state_db_path)
         self.source_store = PostgresSourceStore(database_url=settings.database_url)
         logger.info("Pipeline initialized")
+
+    @staticmethod
+    def _build_digital_backend(settings: Settings):
+        """Digital Docling backend: an isolated child by default, in-process if disabled.
+
+        In-process, Docling's models load into (and stay in) the long-lived
+        service and a heavy PDF can push it past the container's memory limit.
+        """
+        if settings.isolate_digital_parse:
+            logger.info("Docling digital parse runs in an isolated worker", backend="docling")
+            return IsolatedOcrBackend(
+                do_ocr=False,
+                memory_limit_mb=settings.ocr_worker_memory_limit_mb,
+                timeout_seconds=settings.ocr_worker_timeout_seconds,
+            )
+        backend = DoclingBackend(do_ocr=False)
+        try:
+            backend._get_converter()
+            logger.info("Docling available", backend="docling")
+        except Exception as exc:
+            logger.warning(
+                "Docling unavailable; will fall back to local MinerU if enabled",
+                backend="docling",
+                error=str(exc),
+            )
+        return backend
 
     def begin_ops_run(self, run_key: str | None) -> None:
         self.ops_run_key = run_key

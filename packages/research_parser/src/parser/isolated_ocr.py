@@ -1,8 +1,10 @@
-"""Run the Docling OCR retry in a killable child process.
+"""Run a Docling parse in a killable child process.
 
-Docling OCR on a long, image-heavy PDF can need more memory than the container
-has. In-process that takes the whole service down; here the parent watches the
-child and stops it first, so the caller falls back to the digital parse.
+Docling on a long, image-heavy PDF can need more memory than the container
+has, and its loaded models stay resident in whatever process ran it. In-process
+that takes the whole service down (and keeps it large between polls); here the
+parent watches the child and stops it first, and the child's memory returns to
+the OS when it exits. Used for the OCR retry and for the digital pass.
 
 Failure messages deliberately carry no numbers (those go to the log): the state
 store treats messages containing markers such as "429" or "timeout" as
@@ -11,6 +13,7 @@ transient and would retry the file forever.
 
 from __future__ import annotations
 
+import functools
 import multiprocessing
 import time
 from dataclasses import dataclass
@@ -36,11 +39,11 @@ class _ChildError:
     message: str
 
 
-def _ocr_worker(conn, pdf_path: Path) -> None:
-    """Child entry point: the full OCR parse, sent back over the pipe."""
+def _docling_worker(conn, pdf_path: Path, do_ocr: bool) -> None:
+    """Child entry point: the full Docling parse, sent back over the pipe."""
     from .docling_backend import DoclingBackend
 
-    backend = DoclingBackend(do_ocr=True)
+    backend = DoclingBackend(do_ocr=do_ocr)
     text = backend.parse_text(pdf_path)
     figures = backend.extract_figures(pdf_path)
     confidence = backend.confidence(text.blocks, figures)
@@ -121,7 +124,7 @@ def _kill_tree(process: multiprocessing.process.BaseProcess) -> None:
 
 
 class IsolatedOcrBackend(ParserBackend):
-    """OCR parse in a spawned child that is killed on a memory or time limit.
+    """Docling parse (OCR or digital) in a spawned child killed on a memory or time limit.
 
     The whole parse (text, figures, confidence) runs in one child because
     DoclingBackend.extract_figures relies on state left behind by parse_text.
@@ -136,14 +139,15 @@ class IsolatedOcrBackend(ParserBackend):
         margin_mb: int = 256,
         poll_interval_seconds: float = 0.5,
         start_method: str = "spawn",
-        worker=_ocr_worker,
+        do_ocr: bool = True,
+        worker=None,
     ):
         self._memory_limit_mb = memory_limit_mb
         self._timeout_seconds = timeout_seconds
         self._margin_bytes = margin_mb * _MB
         self._poll_interval_seconds = poll_interval_seconds
         self._start_method = start_method
-        self._worker = worker
+        self._worker = worker or functools.partial(_docling_worker, do_ocr=do_ocr)
         self._figures: list[FigureRecord] = []
         self._confidence: ConfidenceResult | None = None
 

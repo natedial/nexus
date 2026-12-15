@@ -171,3 +171,47 @@ def test_no_budget_without_any_limit_source():
         )
         is None
     )
+
+
+def test_docling_worker_passes_do_ocr_to_the_backend(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.parser.isolated_ocr import _docling_worker
+
+    seen = {}
+
+    class FakeDocling:
+        def __init__(self, do_ocr):
+            seen["do_ocr"] = do_ocr
+
+        def parse_text(self, pdf_path):
+            return SimpleNamespace(blocks=["b"])
+
+        def extract_figures(self, pdf_path):
+            return ["f"]
+
+        def confidence(self, blocks, figures):
+            return ("confidence", blocks, figures)
+
+    monkeypatch.setattr("src.parser.docling_backend.DoclingBackend", FakeDocling)
+    sent = []
+
+    class Conn:
+        send = staticmethod(sent.append)
+
+    _docling_worker(Conn(), Path("doc.pdf"), do_ocr=False)
+
+    assert seen == {"do_ocr": False}
+    assert sent[0][2] == ("confidence", ["b"], ["f"])
+
+
+@pytest.mark.parametrize("do_ocr", [True, False])
+def test_default_worker_carries_the_do_ocr_flag(do_ocr):
+    backend = IsolatedOcrBackend(do_ocr=do_ocr)
+    assert backend._worker.keywords == {"do_ocr": do_ocr}
+
+
+def test_default_worker_is_picklable_for_spawn():
+    import pickle
+
+    pickle.dumps(IsolatedOcrBackend(do_ocr=False)._worker)

@@ -110,6 +110,15 @@ class Settings(BaseSettings):
         description="Retry Docling with OCR when the digital parse looks thin or gappy",
     )
 
+    isolate_digital_parse: bool = Field(
+        default=True,
+        validation_alias=_env("ISOLATE_DIGITAL_PARSE"),
+        description=(
+            "Run the digital Docling parse in a killable child process (like OCR) so its "
+            "models and memory spikes stay out of the long-lived service. Set false to "
+            "parse in-process"
+        ),
+    )
     ocr_worker_memory_limit_mb: int | None = Field(
         default=None,
         ge=256,

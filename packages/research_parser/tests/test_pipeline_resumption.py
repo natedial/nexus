@@ -323,3 +323,47 @@ def test_ocr_backend_runs_in_an_isolated_child_not_in_the_service_process(tmp_pa
     assert backend._memory_limit_mb == 1536
     assert backend._timeout_seconds == 900
     assert pipeline._ocr_backend(log) is backend  # built once, reused
+
+
+def _raise_if_models_load(self):
+    raise AssertionError("Docling models must not be loaded in the service process")
+
+
+def test_digital_backend_is_isolated_and_loads_no_models_in_the_service(monkeypatch):
+    from src.parser.isolated_ocr import IsolatedOcrBackend
+
+    monkeypatch.setattr(
+        "src.parser.docling_backend.DoclingBackend._get_converter", _raise_if_models_load
+    )
+    settings = SimpleNamespace(
+        isolate_digital_parse=True,
+        ocr_worker_memory_limit_mb=2048,
+        ocr_worker_timeout_seconds=900,
+    )
+
+    backend = Pipeline._build_digital_backend(settings)
+
+    assert isinstance(backend, IsolatedOcrBackend)
+    assert backend._worker.keywords == {"do_ocr": False}
+    assert backend._memory_limit_mb == 2048
+    assert backend._timeout_seconds == 900
+
+
+def test_digital_backend_can_stay_in_process_when_isolation_is_off(monkeypatch):
+    from src.parser.docling_backend import DoclingBackend
+
+    loaded = []
+    monkeypatch.setattr(
+        "src.parser.docling_backend.DoclingBackend._get_converter",
+        lambda self: loaded.append(True),
+    )
+    settings = SimpleNamespace(
+        isolate_digital_parse=False,
+        ocr_worker_memory_limit_mb=None,
+        ocr_worker_timeout_seconds=900,
+    )
+
+    backend = Pipeline._build_digital_backend(settings)
+
+    assert isinstance(backend, DoclingBackend)
+    assert loaded == [True]
