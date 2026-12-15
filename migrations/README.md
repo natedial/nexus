@@ -20,6 +20,7 @@ ordering manifest.
 | 9 | `migrations/005_pipeline_ops_control_plane.sql` | Central batch job catalog, incidents, and remediation audit |
 | 10 | `migrations/006_pipeline_ops_stale_running_kind.sql` | Add `stale_running` to `pipeline_ops.incidents` kind check constraint |
 | 11 | `migrations/007_retrieval_chunks_fts_index.sql` | GIN full-text index on `research_retrieval_chunks` for canonical analyst `research_search` |
+| 12 | `migrations/008_shadow_decision_classifications.sql` | Shadow decision-model classifications table (`shadow_decision_classifications`) |
 
 ## Drop (do not port)
 
@@ -50,3 +51,4 @@ Uses `RESEARCH_PARSER_DATABASE_URL` or `NEXUS_DATABASE_URL` (default
 | `005_pipeline_ops_control_plane.sql` | Central batch job catalog, incidents, and remediation audit |
 | `006_pipeline_ops_stale_running_kind.sql` | Add `stale_running` to `chk_pipeline_ops_incident_kind` (matches live Mac mini DB) |
 | `007_retrieval_chunks_fts_index.sql` | GIN full-text index on `research_retrieval_chunks` for analyst `research_search` |
+| `008_shadow_decision_classifications.sql` | Shadow decision-model classifications table (`shadow_decision_classifications`) |

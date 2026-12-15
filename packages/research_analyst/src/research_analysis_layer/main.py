@@ -69,6 +69,10 @@ from research_analysis_layer.evals.rubric_metrics import (
     evaluate_promotion_gate,
     load_rubric_baseline,
 )
+from research_analysis_layer.services.decision_model_factory import (
+    build_decision_model,
+)
+from research_analysis_layer.services.decision_shadow import DecisionShadowRunner
 from research_analysis_layer.services.role_clients import (
     build_provider_clients,
     describe_panel,
@@ -188,6 +192,16 @@ def build_app(settings: Settings) -> RunBatchPipeline:
         eval_trigger = EvalTrigger(TrainingCaptureManager(settings.eval_captures_dir))
         # Owned by main.py for the process lifetime; pipeline must NOT shut it down.
 
+    decision_shadow_runner = None
+    if settings.decision_shadow_mode == "shadow":
+        decision_model = build_decision_model(settings)
+        decision_shadow_runner = DecisionShadowRunner(
+            decision_model=decision_model,
+            store=store,
+            batch_size=settings.decision_shadow_batch_size,
+            artifact_dir=settings.decision_shadow_dir,
+        )
+
     analyze_document = AnalyzeDocumentPipeline(
         store=store,
         chunker=Chunker(),
@@ -204,6 +218,7 @@ def build_app(settings: Settings) -> RunBatchPipeline:
             granularity=settings.referent_granularity,
         ),
         claim_resolver=ClaimKeyResolver(),
+        decision_shadow_runner=decision_shadow_runner,
     )
 
     spool_path = Path(
@@ -741,6 +756,36 @@ def command_consensus_shift(
     return 0
 
 
+def _print_decision_shadow_stats(runner, *, settings: Settings | None = None) -> None:
+    mode = getattr(settings, "decision_shadow_mode", "off") if settings is not None else ("shadow" if runner is not None else "off")
+    print(f"decision_shadow_mode={mode}")
+    if runner is None or mode == "off":
+        return
+    stats = runner.stats
+    print(
+        f"decision_shadow_stats: runs={stats.runs_total}, "
+        f"failures={stats.failures_total}, "
+        f"units_classified={stats.units_classified_total}, "
+        f"units_excluded={stats.units_excluded_total}, "
+        f"incomplete_batches={stats.incomplete_batches_total}, "
+        f"permanent_errors={stats.permanent_errors_total}"
+    )
+
+
+def _decision_shadow_report(store: AnalysisStore, settings: Settings) -> dict[str, object]:
+    report: dict[str, object] = {
+        "mode": settings.decision_shadow_mode,
+        "provider": settings.decision_model_provider,
+        "model": settings.jev_model if settings.decision_model_provider == "jev" else "fake",
+        "batch_size": settings.decision_shadow_batch_size,
+    }
+    try:
+        report["stored"] = store.get_shadow_decision_summary()
+    except Exception as exc:  # pragma: no cover - doctor stays up if store is unready
+        report["error"] = str(exc)
+    return report
+
+
 def _retrieval_report(settings: Settings) -> dict[str, object]:
     if settings.tholos_enabled:
         return {
@@ -829,6 +874,7 @@ def command_doctor(settings: Settings) -> int:
         "argument_graph": _argument_graph_report(pipeline.store, settings),
         "digest_consensus": _digest_consensus_report(pipeline.store, settings),
         "rubric_metrics": _rubric_metrics_report(pipeline.store, settings),
+        "decision_shadow": _decision_shadow_report(pipeline.store, settings),
         "retrieval": _retrieval_report(settings),
     }
     _apply_rubric_rates_to_rollout_stats(
@@ -841,6 +887,10 @@ def command_doctor(settings: Settings) -> int:
     _print_debate_panel(settings)
     _print_digest_consensus_stats(settings, report["digest_consensus"])
     _print_rubric_stats(report["rubric_metrics"])
+    _print_decision_shadow_stats(
+        pipeline.analyze_document.decision_shadow_runner,
+        settings=settings,
+    )
     prompt_ok = (
         all(prompt_status.values())
         if settings.agent_execution_enabled and prompt_status

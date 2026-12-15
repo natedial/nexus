@@ -533,6 +533,40 @@ class AnalysisStore:
                     ON consensus_shift_events(event_type);
                 CREATE INDEX IF NOT EXISTS idx_consensus_shift_events_cluster
                     ON consensus_shift_events(cluster_key);
+
+                CREATE TABLE IF NOT EXISTS shadow_decision_classifications (
+                    research_id             INTEGER NOT NULL,
+                    document_hash           TEXT    NOT NULL,
+                    analysis_version        TEXT    NOT NULL,
+                    run_id                  TEXT    NOT NULL,
+                    provider                TEXT    NOT NULL,
+                    model_version           TEXT    NOT NULL,
+                    question_set_version    TEXT    NOT NULL,
+                    document_key            TEXT    NULL,
+                    adapter_version         TEXT    NOT NULL,
+                    question_set_hash       TEXT    NULL,
+                    exclusion_rules_version TEXT    NOT NULL,
+                    unit_count              INTEGER NOT NULL DEFAULT 0,
+                    excluded_unit_count     INTEGER NOT NULL DEFAULT 0,
+                    incomplete_batch_count  INTEGER NOT NULL DEFAULT 0,
+                    permanent_error_count   INTEGER NOT NULL DEFAULT 0,
+                    total_latency_ms        REAL    NOT NULL DEFAULT 0.0,
+                    payload_json            TEXT    NOT NULL,
+                    created_at              TEXT    NOT NULL,
+                    PRIMARY KEY (
+                        research_id,
+                        document_hash,
+                        analysis_version,
+                        run_id,
+                        provider,
+                        model_version,
+                        question_set_version
+                    )
+                );
+                CREATE INDEX IF NOT EXISTS ix_shadow_decision_classifications_doc
+                    ON shadow_decision_classifications(research_id, document_hash);
+                CREATE INDEX IF NOT EXISTS ix_shadow_decision_classifications_model
+                    ON shadow_decision_classifications(provider, model_version, question_set_version);
                 """
             )
             self._ensure_column(
@@ -2373,6 +2407,153 @@ class AnalysisStore:
                 (batch_key, generated_at),
             ).fetchone()
         return dict(row) if row else None
+
+    def write_shadow_decision_classification(
+        self,
+        *,
+        research_id: int,
+        document_hash: str,
+        analysis_version: str,
+        run_id: str,
+        provider: str,
+        model_version: str,
+        question_set_version: str,
+        document_key: str | None,
+        adapter_version: str,
+        question_set_hash: str | None,
+        exclusion_rules_version: str,
+        unit_count: int,
+        excluded_unit_count: int,
+        incomplete_batch_count: int,
+        permanent_error_count: int,
+        total_latency_ms: float,
+        payload_json: str,
+    ) -> None:
+        """Persist a shadow decision-model artifact without mutating canonical analysis."""
+        now = utc_now().isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO shadow_decision_classifications (
+                    research_id,
+                    document_hash,
+                    analysis_version,
+                    run_id,
+                    provider,
+                    model_version,
+                    question_set_version,
+                    document_key,
+                    adapter_version,
+                    question_set_hash,
+                    exclusion_rules_version,
+                    unit_count,
+                    excluded_unit_count,
+                    incomplete_batch_count,
+                    permanent_error_count,
+                    total_latency_ms,
+                    payload_json,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(
+                    research_id,
+                    document_hash,
+                    analysis_version,
+                    run_id,
+                    provider,
+                    model_version,
+                    question_set_version
+                ) DO UPDATE SET
+                    document_key = excluded.document_key,
+                    adapter_version = excluded.adapter_version,
+                    question_set_hash = excluded.question_set_hash,
+                    exclusion_rules_version = excluded.exclusion_rules_version,
+                    unit_count = excluded.unit_count,
+                    excluded_unit_count = excluded.excluded_unit_count,
+                    incomplete_batch_count = excluded.incomplete_batch_count,
+                    permanent_error_count = excluded.permanent_error_count,
+                    total_latency_ms = excluded.total_latency_ms,
+                    payload_json = excluded.payload_json
+                """,
+                (
+                    research_id,
+                    document_hash,
+                    analysis_version,
+                    str(run_id),
+                    provider,
+                    model_version,
+                    question_set_version,
+                    document_key,
+                    adapter_version,
+                    question_set_hash,
+                    exclusion_rules_version,
+                    int(unit_count),
+                    int(excluded_unit_count),
+                    int(incomplete_batch_count),
+                    int(permanent_error_count),
+                    float(total_latency_ms),
+                    payload_json,
+                    now,
+                ),
+            )
+
+    def list_shadow_decision_classifications(
+        self,
+        *,
+        research_id: int | None = None,
+        provider: str | None = None,
+        limit: int | None = None,
+    ) -> list[dict]:
+        clauses = ["1=1"]
+        params: list[object] = []
+        if research_id is not None:
+            clauses.append("research_id = ?")
+            params.append(research_id)
+        if provider is not None:
+            clauses.append("provider = ?")
+            params.append(provider)
+        query = (
+            "SELECT * FROM shadow_decision_classifications "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC, research_id DESC"
+        )
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_shadow_decision_summary(self) -> dict[str, object]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    count(*) AS row_count,
+                    count(DISTINCT research_id) AS document_count,
+                    COALESCE(SUM(unit_count), 0) AS total_units,
+                    COALESCE(SUM(excluded_unit_count), 0) AS total_excluded_units,
+                    COALESCE(SUM(CASE WHEN incomplete_batch_count > 0 THEN 1 ELSE 0 END), 0) AS incomplete_rows,
+                    COALESCE(SUM(permanent_error_count), 0) AS total_permanent_errors
+                FROM shadow_decision_classifications
+                """
+            ).fetchone()
+        if row is None:
+            return {
+                "row_count": 0,
+                "document_count": 0,
+                "total_units": 0,
+                "total_excluded_units": 0,
+                "incomplete_rows": 0,
+                "total_permanent_errors": 0,
+            }
+        return {
+            "row_count": int(row["row_count"] or 0),
+            "document_count": int(row["document_count"] or 0),
+            "total_units": int(row["total_units"] or 0),
+            "total_excluded_units": int(row["total_excluded_units"] or 0),
+            "incomplete_rows": int(row["incomplete_rows"] or 0),
+            "total_permanent_errors": int(row["total_permanent_errors"] or 0),
+        }
 
     def create_debate_session(
         self,
