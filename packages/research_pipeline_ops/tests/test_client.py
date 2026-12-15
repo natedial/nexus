@@ -159,3 +159,88 @@ def test_track_stage_records_failure_and_reraises(tmp_path: Path) -> None:
     ]
     assert statuses == ["started", "failed"]
     assert client.operations[-1][1]["error_type"] == "RuntimeError"
+
+
+class _FakeResult:
+    def __init__(self, rowcount: int) -> None:
+        self.rowcount = rowcount
+
+
+class _FakeConnection:
+    def __init__(self, calls: list, rowcount: int) -> None:
+        self.calls = calls
+        self.rowcount = rowcount
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.calls.append((" ".join(str(sql).split()), params))
+        return _FakeResult(self.rowcount)
+
+
+def test_fail_interrupted_runs_marks_only_this_hosts_running_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list = []
+    monkeypatch.setattr(
+        "research_pipeline_ops.client.psycopg.connect",
+        lambda *args, **kwargs: _FakeConnection(calls, rowcount=3),
+    )
+    client = build_client(tmp_path, database_url="postgresql://example/db")
+
+    count = client.fail_interrupted_runs("parser.poll", host="box-1")
+
+    assert count == 3
+    sql, params = calls[0]
+    assert "UPDATE pipeline_ops.runs" in sql
+    assert "status = 'running'" in sql
+    assert "job_key = %(job_key)s" in sql
+    assert "host = %(host)s" in sql
+    assert params["job_key"] == "parser.poll"
+    assert params["host"] == "box-1"
+    assert params["error_text"] == "interrupted: service restarted"
+
+
+def test_fail_interrupted_runs_is_a_noop_without_database_in_best_effort(
+    tmp_path: Path,
+) -> None:
+    client = build_client(tmp_path)
+    assert client.fail_interrupted_runs("parser.poll") == 0
+
+
+def test_fail_interrupted_runs_is_a_noop_when_mode_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def explode(*args, **kwargs):
+        raise AssertionError("must not connect when mode is off")
+
+    monkeypatch.setattr("research_pipeline_ops.client.psycopg.connect", explode)
+    client = build_client(tmp_path, database_url="postgresql://example/db", mode="off")
+    assert client.fail_interrupted_runs("parser.poll") == 0
+
+
+def test_fail_interrupted_runs_swallows_database_errors_in_best_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down(*args, **kwargs):
+        raise OSError("database unreachable")
+
+    monkeypatch.setattr("research_pipeline_ops.client.psycopg.connect", down)
+    client = build_client(tmp_path, database_url="postgresql://example/db")
+    assert client.fail_interrupted_runs("parser.poll") == 0
+
+
+def test_fail_interrupted_runs_raises_database_errors_in_required_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down(*args, **kwargs):
+        raise OSError("database unreachable")
+
+    monkeypatch.setattr("research_pipeline_ops.client.psycopg.connect", down)
+    client = build_client(tmp_path, database_url="postgresql://example/db", mode="required")
+    with pytest.raises(OSError):
+        client.fail_interrupted_runs("parser.poll")

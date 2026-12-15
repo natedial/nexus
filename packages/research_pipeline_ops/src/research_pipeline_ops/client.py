@@ -251,6 +251,60 @@ class PipelineOpsClient:
             },
         )
 
+    def fail_interrupted_runs(
+        self,
+        job_key: str,
+        *,
+        host: str | None = None,
+        error_text: str = "interrupted: service restarted",
+    ) -> int:
+        """Fail ``running`` rows this host left behind when its process died.
+
+        Call once at service startup, before the first run starts: a
+        single-process service cannot still be running a previous process's
+        work, so any ``running`` row for this job on this host is an orphan.
+        Scoping by host keeps other instances' live runs untouched. This is a
+        direct, idempotent write (not spooled); in ``best_effort`` mode a
+        database failure is logged and reported as zero rows recovered.
+        """
+        if self.mode == "off" or not self.database_url:
+            if self.mode == "required":
+                raise PipelineOpsConfigurationError("pipeline ops database URL is not configured")
+            return 0
+        now = utc_now()
+        params = {
+            "job_key": self._identifier(job_key, "job_key"),
+            "host": host or socket.gethostname(),
+            "error_text": self._error(error_text),
+            "completed_at": now,
+        }
+        try:
+            with psycopg.connect(
+                self.database_url,
+                connect_timeout=self.connect_timeout_seconds,
+                application_name=f"nexus_ops:{self.emitted_by}",
+            ) as connection:
+                result = connection.execute(
+                    """
+                    UPDATE pipeline_ops.runs
+                    SET status = 'failed',
+                        error_text = %(error_text)s,
+                        completed_at = %(completed_at)s,
+                        heartbeat_at = %(completed_at)s,
+                        updated_at = %(completed_at)s
+                    WHERE job_key = %(job_key)s
+                      AND host = %(host)s
+                      AND status = 'running'
+                    """,
+                    params,
+                )
+                return int(result.rowcount)
+        except Exception as exc:
+            if self.mode == "required":
+                raise
+            log.error("pipeline ops could not fail interrupted runs: %s", self._error(exc))
+            return 0
+
     def update_run(
         self,
         run_key: str | None,
