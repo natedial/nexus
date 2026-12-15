@@ -766,7 +766,8 @@ class AnalysisStore:
                 """
                 SELECT selected_watermark
                 FROM analysis_runs
-                WHERE status IN ('success', 'partial_success')
+                WHERE run_type = 'cron'
+                  AND status IN ('success', 'partial_success')
                   AND selected_watermark IS NOT NULL
                 ORDER BY completed_at DESC
                 LIMIT 1
@@ -1382,7 +1383,12 @@ class AnalysisStore:
         research_id: int | None = None,
         only_missing: bool = True,
     ) -> list[ForecastExtractionSource]:
-        query = """
+        evidence_agg = (
+            "string_agg(e.text, ' ')"
+            if self._backend == "postgres"
+            else "group_concat(e.text, ' ')"
+        )
+        query = f"""
             SELECT
                 d.research_id,
                 d.file_id,
@@ -1395,7 +1401,7 @@ class AnalysisStore:
                 a.assertion_order,
                 a.text AS assertion_text,
                 a.summary_text,
-                COALESCE(NULLIF(group_concat(e.text, ' '), ''), c.text, a.text) AS evidence_text,
+                COALESCE(NULLIF({evidence_agg}, ''), c.text, a.text) AS evidence_text,
                 a.qualifier_text,
                 a.extraction_confidence,
                 a.created_run_id

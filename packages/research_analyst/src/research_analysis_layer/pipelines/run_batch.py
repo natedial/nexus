@@ -425,7 +425,8 @@ class RunBatchPipeline:
                         error_type=exc.__class__.__name__,
                         error_text=exc.__class__.__name__,
                     )
-            summary = self.store.finalize_run(run.id, selected_watermark=max_watermark)
+            watermark = max_watermark if run_type == "cron" else None
+            summary = self.store.finalize_run(run.id, selected_watermark=watermark)
             return BatchRunResult(
                 run_id=run.id,
                 status=str(summary["status"]),

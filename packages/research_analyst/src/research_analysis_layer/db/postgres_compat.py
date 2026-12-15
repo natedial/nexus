@@ -31,9 +31,14 @@ _INSERT_OR_REPLACE_CONFLICTS: dict[str, str] = {
     "debate_verdicts": "(verdict_id)",
 }
 
-# Tables whose primary key is not `id`, or inserts that never read lastrowid.
-_INSERT_RETURNING_COLUMN: dict[str, str | None] = {
-    "analysis_documents": None,
+# Tables whose callers read cursor.lastrowid after INSERT.
+# Only serial-PK tables that need lastrowid should append RETURNING; tables
+# with composite or text primary keys (analysis_documents,
+# shadow_document_analysis, consensus_cluster_state, shadow_street_digest)
+# have no `id` column.
+_INSERT_RETURNING_COLUMN: dict[str, str] = {
+    "analysis_runs": "id",
+    "analysis_reviews": "id",
 }
 
 
@@ -116,10 +121,8 @@ def returning_column_for_insert(sql: str) -> str | None:
         return None
     table = _insert_table_name(sql)
     if table is None:
-        return "id"
-    if table in _INSERT_RETURNING_COLUMN:
-        return _INSERT_RETURNING_COLUMN[table]
-    return "id"
+        return None
+    return _INSERT_RETURNING_COLUMN.get(table)
 
 
 def adapt_sql(sql: str) -> str:
