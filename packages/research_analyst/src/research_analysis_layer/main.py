@@ -83,12 +83,23 @@ from research_analysis_layer.services.tools.distill_adapter import (
     DistillAdapter,
     create_distill_handlers,
 )
+from research_analysis_layer.services.tools.postgres_retrieval_adapter import (
+    PostgresRetrievalAdapter,
+    create_postgres_retrieval_handlers,
+)
 from research_analysis_layer.services.tools.tholos_adapter import (
     TholosAdapter,
     create_tholos_handlers,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _postgres_retrieval_url(settings: Settings) -> str | None:
+    url = getattr(settings, "parsed_database_url", None)
+    if isinstance(url, str) and url.startswith(("postgresql://", "postgres://")):
+        return url
+    return None
 
 
 def register_agent_tools(
@@ -103,6 +114,16 @@ def register_agent_tools(
             timeout_seconds=settings.tholos_timeout_seconds,
         )
         handlers = create_tholos_handlers(tholos_adapter)
+    elif (postgres_url := _postgres_retrieval_url(settings)) is not None:
+        postgres_adapter = PostgresRetrievalAdapter(
+            database_url=postgres_url,
+            timeout_seconds=(
+                settings.request_timeout_seconds
+                if isinstance(getattr(settings, "request_timeout_seconds", None), int)
+                else 30
+            ),
+        )
+        handlers = create_postgres_retrieval_handlers(postgres_adapter)
     else:
         distill_adapter = DistillAdapter()
         handlers = create_distill_handlers(distill_adapter)
@@ -720,6 +741,39 @@ def command_consensus_shift(
     return 0
 
 
+def _retrieval_report(settings: Settings) -> dict[str, object]:
+    if settings.tholos_enabled:
+        return {
+            "tools_enabled": settings.analyst_tools_enabled,
+            "backend": "tholos",
+            "base_url": settings.tholos_base_url,
+        }
+    postgres_url = _postgres_retrieval_url(settings)
+    if postgres_url is not None:
+        try:
+            info = PostgresRetrievalAdapter(
+                database_url=postgres_url,
+                timeout_seconds=settings.request_timeout_seconds,
+            ).corpus_info()
+            return {
+                "tools_enabled": settings.analyst_tools_enabled,
+                "backend": "postgres",
+                "total_chunks": info.get("total_chunks", 0),
+                "total_documents": info.get("total_documents", 0),
+                "date_range": info.get("date_range"),
+            }
+        except Exception as exc:  # pragma: no cover - doctor stays up if DB unready
+            return {
+                "tools_enabled": settings.analyst_tools_enabled,
+                "backend": "postgres",
+                "error": str(exc),
+            }
+    return {
+        "tools_enabled": settings.analyst_tools_enabled,
+        "backend": "retired",
+    }
+
+
 def command_doctor(settings: Settings) -> int:
     """Run basic environment and connectivity checks."""
     errors = settings.validate()
@@ -775,6 +829,7 @@ def command_doctor(settings: Settings) -> int:
         "argument_graph": _argument_graph_report(pipeline.store, settings),
         "digest_consensus": _digest_consensus_report(pipeline.store, settings),
         "rubric_metrics": _rubric_metrics_report(pipeline.store, settings),
+        "retrieval": _retrieval_report(settings),
     }
     _apply_rubric_rates_to_rollout_stats(
         pipeline.analyze_document.round_executor,
