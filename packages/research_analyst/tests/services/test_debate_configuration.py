@@ -12,7 +12,7 @@ from research_analysis_layer.services.model_family import model_family
 from research_analysis_layer.services.role_clients import build_provider_clients, describe_panel
 
 DEBATE_AGENTS = ["proposer_thesis", "proposer_positioning", "challenger", "rebuttal",
-                 "adjudicator", "adjudicator_independent", "synthesizer"]
+                 "adjudicator", "adjudicator_independent", "adjudicator_gemini", "synthesizer"]
 
 
 @pytest.fixture(scope="module")
@@ -28,16 +28,19 @@ def test_adjudication_is_a_blind_parallel_panel_from_two_families(registry):
     adjudication = rounds(registry)["adjudication"]
     assert adjudication.blind and adjudication.type == "parallel"
     families = {model_family(registry.get_agent(name).model) for name in adjudication.agents}
-    assert len(families) == 2 and None not in families
+    assert families == {"openai-gpt", "anthropic-claude", "google-gemini"}
 
 
 def test_independent_judge_has_its_own_provider(registry):
     assert registry.get_agent("adjudicator_independent").provider == "anthropic"
+    assert registry.get_agent("adjudicator_gemini").provider == "gemini"
     assert registry.get_agent("adjudicator").provider is None
 
 
 def test_judges_run_the_same_prompt(registry):
-    assert registry.load_prompt("adjudicator") == registry.load_prompt("adjudicator_independent")
+    base = registry.load_prompt("adjudicator")
+    assert base == registry.load_prompt("adjudicator_independent")
+    assert base == registry.load_prompt("adjudicator_gemini")
 
 
 def test_synthesis_sees_the_whole_adjudicated_debate(registry):
@@ -55,7 +58,7 @@ def test_dissenting_roles_are_not_told_to_drop_doubt(registry, name):
     assert "Do not emit" not in registry.load_prompt(name)
 
 
-@pytest.mark.parametrize("name", DEBATE_AGENTS[:6])
+@pytest.mark.parametrize("name", DEBATE_AGENTS[:7])
 def test_every_debating_role_may_abstain(registry, name):
     assert "abstain" in registry.load_prompt(name).lower()
 
@@ -76,25 +79,38 @@ def settings(mode="on"):
 
 def test_provider_client_is_built_when_a_key_exists(registry, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    assert set(build_provider_clients(settings(), registry)) == {"anthropic"}
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    assert set(build_provider_clients(settings(), registry)) == {"anthropic", "gemini"}
 
 
 def test_missing_key_leaves_the_provider_out(registry, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
     assert build_provider_clients(settings(), registry) == {}
 
 
 def test_no_second_provider_is_touched_while_debate_is_off(registry, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
     assert build_provider_clients(settings("off"), registry) == {}
 
 
 def test_panel_description_reports_independence(registry):
-    ready = describe_panel(registry, available_providers={"anthropic"})
-    assert ready.independent is True
+    ready_anthropic = describe_panel(registry, available_providers={"anthropic"})
+    assert ready_anthropic.independent is True
+    assert ready_anthropic.unavailable == ["adjudicator_gemini"]
+
+    ready_gemini = describe_panel(registry, available_providers={"gemini"})
+    assert ready_gemini.independent is True
+    assert ready_gemini.unavailable == ["adjudicator_independent"]
+
+    ready_both = describe_panel(registry, available_providers={"anthropic", "gemini"})
+    assert ready_both.independent is True
+    assert ready_both.unavailable == []
+
     missing = describe_panel(registry, available_providers=set())
     assert missing.independent is False
-    assert missing.unavailable == ["adjudicator_independent"]
+    assert missing.unavailable == ["adjudicator_independent", "adjudicator_gemini"]
 
 
 def test_judge_override_into_the_same_family_is_reported(registry):
@@ -102,9 +118,18 @@ def test_judge_override_into_the_same_family_is_reported(registry):
     assert panel.independent is False
 
 
-@pytest.mark.parametrize("key,expected", [("test-key", "independent=yes"), ("", "independent=no")])
-def test_doctor_prints_panel_independence(monkeypatch, capsys, key, expected):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+@pytest.mark.parametrize(
+    "anthropic_key,gemini_key,expected",
+    [
+        ("test-key", "", "independent=yes"),
+        ("", "gemini-key", "independent=yes"),
+        ("test-key", "gemini-key", "independent=yes"),
+        ("", "", "independent=no"),
+    ],
+)
+def test_doctor_prints_panel_independence(monkeypatch, capsys, anthropic_key, gemini_key, expected):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", anthropic_key)
+    monkeypatch.setenv("GEMINI_API_KEY", gemini_key)
     _print_debate_panel(settings())
     assert expected in capsys.readouterr().out
 

@@ -30,8 +30,21 @@ def _build_anthropic(models: list[str]) -> Any | None:
     )
 
 
+def _build_gemini(models: list[str]) -> Any | None:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+    from research_analysis_layer.services.gemini_client import GeminiReferenceClient
+
+    return GeminiReferenceClient(
+        api_key=api_key,
+        sampling_by_model={model: {"temperature": 0.2} for model in models},
+    )
+
+
 PROVIDER_BUILDERS: dict[str, Callable[[list[str]], Any | None]] = {
     "anthropic": _build_anthropic,
+    "gemini": _build_gemini,
 }
 
 

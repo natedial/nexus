@@ -218,8 +218,20 @@ def _build_anthropic(entry: CatalogModel) -> Any:
     )
 
 
+def _build_gemini(entry: CatalogModel) -> Any:
+    from research_analysis_layer.services.gemini_client import GeminiReferenceClient
+
+    return GeminiReferenceClient(
+        api_key=_api_key(entry, "GEMINI_API_KEY"),
+        base_url=entry.base_url,
+        sampling_by_model={entry.model: dict(entry.sampling)},
+        max_output_tokens=entry.max_output_tokens,
+    )
+
+
 CLIENT_BUILDERS: dict[str, ClientBuilder] = {
     "anthropic": _build_anthropic,
+    "gemini": _build_gemini,
     "openai": _build_openai,
     "openai_compatible": _build_openai_compatible,
 }
@@ -256,6 +268,16 @@ def is_retryable_transport_error(exc: Exception) -> bool:
         return exc.code == 429 or exc.code >= 500
     if isinstance(exc, (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError)):
         return True
+    try:
+        import httpx
+
+        if isinstance(exc, httpx.HTTPStatusError):
+            code = exc.response.status_code if exc.response is not None else 0
+            return code == 429 or code >= 500
+        if isinstance(exc, httpx.TransportError):
+            return True
+    except ImportError:  # pragma: no cover - dependency is declared
+        pass
     try:
         import anthropic
     except ImportError:  # pragma: no cover - dependency is declared
