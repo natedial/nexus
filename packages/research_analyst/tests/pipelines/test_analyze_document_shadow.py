@@ -275,3 +275,22 @@ def test_off_mode_crash_is_not_hidden_by_a_fallback(monkeypatch):
             run_id=42, parser_updated_at=None, document=_document()
         )
     round_executor.run_baseline_synthesis.assert_not_called()
+
+
+def test_agent_no_output_does_not_stamp_analysis_version(monkeypatch):
+    _stub_registry(monkeypatch)
+    round_executor = MagicMock()
+    round_executor.debate_mode = "shadow"
+    round_executor.rollout_stats = MagicMock(shadow_failures_total=0)
+    round_executor.run.return_value = None
+    round_executor.run_baseline_synthesis.return_value = None
+    store = MagicMock()
+
+    result = _pipeline(round_executor, store).run(
+        run_id=42, parser_updated_at=None, document=_document()
+    )
+
+    assert result.status == "error"
+    assert result.error_type == "agent_no_output"
+    store.replace_document_analysis.assert_called_once()
+    store.set_document_analysis_version.assert_not_called()

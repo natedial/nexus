@@ -116,11 +116,6 @@ class AnalyzeDocumentPipeline:
                 evidence_units=evidence_units,
                 assertions=assertions,
             )
-            self.store.set_document_analysis_version(
-                research_id=document.research_id,
-                analysis_version=self.analysis_version,
-                run_id=run_id,
-            )
 
             if self.decision_shadow_runner is not None:
                 self.decision_shadow_runner.run_for_document(
@@ -331,6 +326,12 @@ class AnalyzeDocumentPipeline:
                         self._eval_trigger.fire(capture_request)
                 except Exception:
                     pass
+
+        self.store.set_document_analysis_version(
+            research_id=document.research_id,
+            analysis_version=self.analysis_version,
+            run_id=run_id,
+        )
 
         return RunItemResult(
             status="success",

@@ -397,3 +397,40 @@ class TestBuildAgentLlmClient:
         s = MagicMock(spec=Settings)
         s.agent_execution_enabled = False
         assert build_agent_llm_client(s) is None
+
+
+def test_http_error_logs_response_body_before_reraising(caplog):
+    import io
+    import urllib.error
+
+    err = urllib.error.HTTPError(
+        url="https://api.openai.com/v1/chat/completions",
+        code=404,
+        msg="Not Found",
+        hdrs=None,
+        fp=io.BytesIO(b'{"error":{"code":"model_not_found","message":"deprecated"}}'),
+    )
+    client = OpenAICompatibleAgentLlmClient(api_key="sk-test", max_transport_retries=0)
+    with patch("urllib.request.urlopen", side_effect=err):
+        with caplog.at_level("WARNING"):
+            with pytest.raises(urllib.error.HTTPError):
+                client.generate_with_tools(
+                    system_prompt="s",
+                    messages=[{"role": "user", "content": "hi"}],
+                    tools=[],
+                    model="gpt-5.6-luna",
+                )
+    assert "model_not_found" in caplog.text
+
+
+def test_agent_config_uses_active_gpt5_slugs_and_preserves_panel_independence():
+    from research_analysis_layer.services.agent_registry import AgentRegistry
+    from research_analysis_layer.services.role_clients import describe_panel
+
+    registry = AgentRegistry()
+    deprecated = {"gpt-5", "gpt-5-mini", "gpt-5-nano"}
+    for agent in registry.list_agents():
+        assert agent.model not in deprecated
+        assert agent.fallback_model not in deprecated
+    panel = describe_panel(registry, available_providers={"anthropic"})
+    assert panel.independent is True
