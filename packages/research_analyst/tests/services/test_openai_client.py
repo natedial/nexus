@@ -434,3 +434,24 @@ def test_agent_config_uses_active_gpt5_slugs_and_preserves_panel_independence():
         assert agent.fallback_model not in deprecated
     panel = describe_panel(registry, available_providers={"anthropic"})
     assert panel.independent is True
+
+
+def test_gpt56_with_tools_sets_reasoning_effort_none():
+    client = OpenAICompatibleAgentLlmClient(
+        api_key="sk-test",
+        use_max_completion_tokens=True,
+        reasoning_effort="medium",
+    )
+    tool = {"name": "research_search", "description": "search", "parameters": {"type": "object"}}
+    with_tools = client._build_request_body(
+        model="gpt-5.6-luna",
+        messages=[{"role": "user", "content": "hi"}],
+        tools=[tool],
+    )
+    without_tools = client._build_request_body(
+        model="gpt-5.6-terra",
+        messages=[{"role": "user", "content": "hi"}],
+        tools=[],
+    )
+    assert with_tools["reasoning_effort"] == "none"
+    assert without_tools["reasoning_effort"] == "medium"

@@ -234,7 +234,9 @@ class OpenAICompatibleAgentLlmClient:
             else "max_tokens"
         )
         body[token_limit_field] = self._max_output_tokens
-        reasoning_effort = self._reasoning_effort_for_model(model)
+        reasoning_effort = self._reasoning_effort_for_model(
+            model, has_tools=bool(tools)
+        )
         if reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
         if tools:
@@ -243,7 +245,13 @@ class OpenAICompatibleAgentLlmClient:
                 body["tool_choice"] = "none"
         return body
 
-    def _reasoning_effort_for_model(self, model: str) -> str | None:
+    def _reasoning_effort_for_model(
+        self, model: str, *, has_tools: bool = False
+    ) -> str | None:
+        if has_tools and model.startswith("gpt-5.6"):
+            # OpenAI /v1/chat/completions rejects non-'none' reasoning_effort
+            # on gpt-5.6* models when function tools are attached.
+            return "none"
         if self._reasoning_effort:
             return self._reasoning_effort
         # gpt-5* reasoning tokens share the completion budget. Default low so
