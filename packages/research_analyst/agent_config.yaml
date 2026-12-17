@@ -33,12 +33,13 @@ rounds:
       target_selector: rebuttal_targets
       fail_round_on_agent_error: false
 
-    # Judges run blind and in parallel, from two model families. Agreement across
+    # Judges run blind and in parallel across independent model families
+    # (OpenAI, Anthropic, Google Gemini). Agreement across at least two
     # families can overrule the structural ranking; one judge cannot.
     - name: adjudication
       type: parallel
       blind: true
-      agents: [adjudicator, adjudicator_independent]
+      agents: [adjudicator, adjudicator_independent, adjudicator_gemini]
       receives: [input]
       output_schema: DebateRoundOutput
       writes_forum_state: true
@@ -161,8 +162,8 @@ agents:
         temperature: 0.2
         priority: 80
 
-    # Needs ANTHROPIC_API_KEY. Without it the panel is not independent: the debate
-    # still runs, and `doctor` reports independent=no.
+    # Needs ANTHROPIC_API_KEY. Optional when GEMINI_API_KEY is configured, since
+    # OpenAI + Gemini already form a two-family independent panel.
     adjudicator_independent:
         prompt_path: prompts/agents/debate/adjudicator.md
         model:
@@ -176,6 +177,22 @@ agents:
         retry_count: 2
         temperature: 0.2
         priority: 81
+
+    # Needs GEMINI_API_KEY. Provides a Google Gemini family judge in parallel
+    # with OpenAI (and Anthropic when configured).
+    adjudicator_gemini:
+        prompt_path: prompts/agents/debate/adjudicator.md
+        model:
+            provider: gemini
+            primary: gemini-4-carbon
+            fallback: gemini-3.8-flash
+        output_schema: DebateRoundOutput
+        tools: []
+        max_tool_calls: 0
+        timeout_seconds: 180
+        retry_count: 2
+        temperature: 0.2
+        priority: 82
 
     synthesizer:
         prompt_path: prompts/agents/debate/synthesizer.md
