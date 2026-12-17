@@ -283,8 +283,12 @@ class OpenAICompatibleAgentLlmClient:
                 "Authorization": f"Bearer {self.api_key}",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
-            data = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            self._log_http_error(e, model=model)
+            raise
         return self._extract_json_from_choices(data)
 
     def generate_with_tools(
@@ -483,8 +487,24 @@ class OpenAICompatibleAgentLlmClient:
                     )
                     time.sleep(wait_time)
                 else:
+                    self._log_http_error(e)
                     raise
         raise RuntimeError("Max retries exceeded")
+
+    @staticmethod
+    def _log_http_error(exc: urllib.error.HTTPError, *, model: str | None = None) -> None:
+        detail = ""
+        try:
+            raw = exc.read()
+            if isinstance(raw, (bytes, bytearray)):
+                detail = raw.decode("utf-8", "replace").strip()
+            elif isinstance(raw, str):
+                detail = raw.strip()
+        except Exception:
+            detail = ""
+        if detail:
+            prefix = f"model={model} " if model else ""
+            logger.warning("LLM HTTP %s (%s%s)", exc.code, prefix, detail[:500])
 
     @staticmethod
     def _extract_json_from_choices(response: dict[str, Any]) -> dict[str, Any]:
