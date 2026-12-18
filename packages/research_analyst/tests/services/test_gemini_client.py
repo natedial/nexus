@@ -14,6 +14,7 @@ from research_analysis_layer.evals.decision_agent_models import (
     is_retryable_transport_error,
 )
 from research_analysis_layer.services.gemini_client import GeminiReferenceClient
+from research_analysis_layer.services.role_clients import _build_gemini
 
 
 class _FakeResponse:
@@ -164,3 +165,22 @@ def test_decision_agent_models_builds_gemini_client_and_classifies_httpx_retries
         httpx.HTTPStatusError("400", request=req, response=httpx.Response(400, request=req))
     ) is False
     assert is_retryable_transport_error(httpx.ReadTimeout("timed out")) is True
+
+
+def test_role_clients_sets_low_thinking_level_for_gemini_3_and_4(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-role-key")
+    client = _build_gemini(["gemini-3.8-flash", "gemini-4-carbon", "gemini-2.5-flash"])
+    assert isinstance(client, GeminiReferenceClient)
+    assert client.reference_sampling_for_model("gemini-3.8-flash") == {
+        "temperature": 0.2,
+        "thinking_level": "low",
+    }
+    assert client.reference_sampling_for_model("gemini-4-carbon") == {
+        "temperature": 0.2,
+        "thinking_level": "low",
+    }
+    assert client.reference_sampling_for_model("gemini-2.5-flash") == {
+        "temperature": 0.2,
+    }

@@ -14,6 +14,14 @@ from research_analysis_layer.services.model_family import model_family
 logger = logging.getLogger(__name__)
 
 _JUDGE_EFFORT = "medium"
+_GEMINI_THINKING_LEVEL = "low"
+
+
+def _gemini_sampling(model: str) -> dict[str, Any]:
+    sampling: dict[str, Any] = {"temperature": 0.2}
+    if model.lower().startswith(("gemini-3", "gemini-4")):
+        sampling["thinking_level"] = _GEMINI_THINKING_LEVEL
+    return sampling
 
 
 def _build_anthropic(models: list[str]) -> Any | None:
@@ -38,7 +46,7 @@ def _build_gemini(models: list[str]) -> Any | None:
 
     return GeminiReferenceClient(
         api_key=api_key,
-        sampling_by_model={model: {"temperature": 0.2} for model in models},
+        sampling_by_model={model: _gemini_sampling(model) for model in models},
     )
 
 
