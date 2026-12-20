@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from dataclasses import asdict, is_dataclass
-from typing import Any
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 from research_analysis_layer.models import (
     AnalysisChunkDraft,
@@ -37,6 +40,59 @@ def _truncate(value: str | None, limit: int) -> str | None:
     return value[: max(0, limit - 3)].rstrip() + "..."
 
 
+def _select_balanced(
+    items: Sequence[T],
+    *,
+    chunk_key: Callable[[T], int],
+    max_total: int,
+    max_per_chunk: int | None = None,
+    prefer: Callable[[T], bool] | None = None,
+) -> list[T]:
+    """Bound per-chunk and total item counts while preserving document order."""
+    if not items or max_total <= 0:
+        return []
+    indexed = list(enumerate(items))
+    buckets: dict[int, list[tuple[int, T]]] = {}
+    for pair in indexed:
+        buckets.setdefault(chunk_key(pair[1]), []).append(pair)
+
+    capped_buckets: list[list[tuple[int, T]]] = []
+    for bucket in buckets.values():
+        if max_per_chunk is not None and len(bucket) > max_per_chunk:
+            if prefer is not None:
+                ranked = sorted(
+                    bucket,
+                    key=lambda pair: (0 if prefer(pair[1]) else 1, pair[0]),
+                )
+                chosen = sorted(ranked[:max_per_chunk], key=lambda pair: pair[0])
+            else:
+                chosen = bucket[:max_per_chunk]
+            capped_buckets.append(chosen)
+        else:
+            capped_buckets.append(bucket)
+
+    total = sum(len(bucket) for bucket in capped_buckets)
+    if total <= max_total:
+        selected = [pair for bucket in capped_buckets for pair in bucket]
+    else:
+        selected = []
+        depth = 0
+        while len(selected) < max_total:
+            added = False
+            for bucket in capped_buckets:
+                if depth < len(bucket):
+                    selected.append(bucket[depth])
+                    added = True
+                    if len(selected) >= max_total:
+                        break
+            if not added:
+                break
+            depth += 1
+
+    selected.sort(key=lambda pair: pair[0])
+    return [item for _idx, item in selected]
+
+
 class AgentInputBuilder:
     """Create stable, size-bounded input payloads for LLM agents."""
 
@@ -50,6 +106,13 @@ class AgentInputBuilder:
         max_chunk_chars: int = 900,
         max_evidence_chars: int = 400,
         max_assertion_chars: int = 500,
+        max_chunks: int = 24,
+        max_span_keys_per_chunk: int = 8,
+        max_evidence_units: int = 60,
+        max_evidence_per_chunk: int = 4,
+        max_assertions: int = 80,
+        max_themes: int = 24,
+        max_figures: int = 24,
     ):
         self.max_full_text_chars = max_full_text_chars
         self.max_theme_context_chars = max_theme_context_chars
@@ -58,6 +121,13 @@ class AgentInputBuilder:
         self.max_chunk_chars = max_chunk_chars
         self.max_evidence_chars = max_evidence_chars
         self.max_assertion_chars = max_assertion_chars
+        self.max_chunks = max_chunks
+        self.max_span_keys_per_chunk = max_span_keys_per_chunk
+        self.max_evidence_units = max_evidence_units
+        self.max_evidence_per_chunk = max_evidence_per_chunk
+        self.max_assertions = max_assertions
+        self.max_themes = max_themes
+        self.max_figures = max_figures
 
     def build(
         self,
@@ -79,6 +149,42 @@ class AgentInputBuilder:
                 payload_full_text(parsed_data) or None,
                 self.max_full_text_chars,
             )
+
+        selected_chunks = chunks[: self.max_chunks]
+        kept_chunk_orders = {chunk.chunk_order for chunk in selected_chunks}
+        eligible_evidence = (
+            [u for u in evidence_units if u.chunk_order in kept_chunk_orders]
+            if kept_chunk_orders
+            else evidence_units
+        )
+        selected_evidence = _select_balanced(
+            eligible_evidence,
+            chunk_key=lambda unit: unit.chunk_order,
+            max_total=self.max_evidence_units,
+            max_per_chunk=self.max_evidence_per_chunk,
+            prefer=lambda unit: len((unit.text or "").strip()) >= 25,
+        )
+        selected_assertions = _select_balanced(
+            assertions,
+            chunk_key=lambda item: item.chunk_order,
+            max_total=self.max_assertions,
+        )
+
+        prioritized_span_keys: dict[int, list[str]] = {}
+        for unit in selected_evidence:
+            src = unit.source_ref
+            if isinstance(src, dict):
+                span_key = src.get("span_key")
+                if isinstance(span_key, str) and span_key:
+                    bucket = prioritized_span_keys.setdefault(unit.chunk_order, [])
+                    if span_key not in bucket:
+                        bucket.append(span_key)
+
+        selected_themes = document.themes[: self.max_themes]
+        selected_figures = list(figures_for_document(document).values())[
+            : self.max_figures
+        ]
+
         payload = AgentInputPayload(
             agent_type=agent_type,
             document=AgentInputDocument(
@@ -133,19 +239,27 @@ class AgentInputBuilder:
                         if excerpt_text
                     ],
                 )
-                for hydrated in document.themes
+                for hydrated in selected_themes
             ],
             deterministic_analysis=DeterministicAnalysisPayload(
                 chunks=[
-                    AgentInputChunk(**self._chunk_dict(chunk)) for chunk in chunks
+                    AgentInputChunk(
+                        **self._chunk_dict(
+                            chunk,
+                            preferred_span_keys=prioritized_span_keys.get(
+                                chunk.chunk_order
+                            ),
+                        )
+                    )
+                    for chunk in selected_chunks
                 ],
                 evidence_units=[
                     AgentInputEvidenceUnit(**self._evidence_dict(unit))
-                    for unit in evidence_units
+                    for unit in selected_evidence
                 ],
                 assertions=[
                     AgentInputAssertion(**self._assertion_dict(assertion))
-                    for assertion in assertions
+                    for assertion in selected_assertions
                 ],
                 figures=[
                     AgentInputFigure(
@@ -154,13 +268,33 @@ class AgentInputBuilder:
                         page=item.get("page") if isinstance(item.get("page"), int) else None,
                         caption=str(item.get("caption") or ""),
                     )
-                    for item in figures_for_document(document).values()
+                    for item in selected_figures
                 ],
             ),
         )
         return payload.model_dump(mode="python")
 
-    def _chunk_dict(self, chunk: AnalysisChunkDraft) -> dict[str, object]:
+    def _chunk_dict(
+        self,
+        chunk: AnalysisChunkDraft,
+        *,
+        preferred_span_keys: list[str] | None = None,
+    ) -> dict[str, object]:
+        span_keys = list(chunk.span_keys)
+        if len(span_keys) > self.max_span_keys_per_chunk:
+            ordered: list[str] = []
+            seen: set[str] = set()
+            for key in preferred_span_keys or ():
+                if key in span_keys and key not in seen:
+                    ordered.append(key)
+                    seen.add(key)
+            for key in span_keys:
+                if key not in seen:
+                    ordered.append(key)
+                    seen.add(key)
+                if len(ordered) >= self.max_span_keys_per_chunk:
+                    break
+            span_keys = ordered[: self.max_span_keys_per_chunk]
         return {
             "chunk_order": chunk.chunk_order,
             "chunk_key": f"chunk-{chunk.chunk_order}",
@@ -172,7 +306,7 @@ class AgentInputBuilder:
             "entity_tags": list(chunk.entity_tags),
             "horizon_tag": chunk.horizon_tag,
             "parser_theme_id": chunk.parser_theme_id,
-            "span_keys": list(chunk.span_keys),
+            "span_keys": span_keys,
             "retrieval_chunk_key": chunk.retrieval_chunk_key,
         }
 
@@ -189,13 +323,18 @@ class AgentInputBuilder:
             ),
             "evidence_type": unit.evidence_type,
             "text": _truncate(unit.text, self.max_evidence_chars),
-            "normalized_text": _truncate(unit.normalized_text, self.max_evidence_chars),
+            # Omit redundant lowercased duplicate of `text` from LLM input.
+            "normalized_text": None,
             "page_ref": unit.page_ref,
             "source_ref": self._json_safe(source_ref),
             "parser_theme_id": unit.parser_theme_id,
         }
 
     def _assertion_dict(self, assertion: AssertionDraft) -> dict[str, object]:
+        text = _truncate(assertion.text, self.max_assertion_chars)
+        summary_text = _truncate(assertion.summary_text, self.max_assertion_chars)
+        if summary_text == text:
+            summary_text = None
         return {
             "chunk_order": assertion.chunk_order,
             "chunk_key": f"chunk-{assertion.chunk_order}",
@@ -204,8 +343,8 @@ class AgentInputBuilder:
                 f"chunk-{assertion.chunk_order}:assertion-{assertion.assertion_order}"
             ),
             "assertion_type": assertion.assertion_type,
-            "text": _truncate(assertion.text, self.max_assertion_chars),
-            "summary_text": _truncate(assertion.summary_text, self.max_assertion_chars),
+            "text": text,
+            "summary_text": summary_text,
             "polarity": assertion.polarity,
             "confidence_label": assertion.confidence_label,
             "extraction_confidence": assertion.extraction_confidence,
@@ -220,18 +359,22 @@ class AgentInputBuilder:
         }
 
     @staticmethod
-    def _json_safe(value: Any) -> Any:
+    def _json_safe(value: Any, *, drop_none: bool = False) -> Any:
         if isinstance(value, datetime):
             return value.isoformat()
         if is_dataclass(value):
-            return AgentInputBuilder._json_safe(asdict(value))
+            return AgentInputBuilder._json_safe(asdict(value), drop_none=drop_none)
         if isinstance(value, dict):
             return {
-                str(key): AgentInputBuilder._json_safe(item)
+                str(key): AgentInputBuilder._json_safe(item, drop_none=drop_none)
                 for key, item in value.items()
+                if not (drop_none and item is None)
             }
         if isinstance(value, list):
-            return [AgentInputBuilder._json_safe(item) for item in value]
+            return [
+                AgentInputBuilder._json_safe(item, drop_none=drop_none)
+                for item in value
+            ]
         return value
 
     def to_messages(self, input_data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -248,8 +391,10 @@ class AgentInputBuilder:
         messages = []
 
         if "base" in input_data:
-            base = self._json_safe(input_data["base"])
-            base_text = json.dumps(base, ensure_ascii=True, sort_keys=True)
+            base = self._json_safe(input_data["base"], drop_none=True)
+            base_text = json.dumps(
+                base, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+            )
             messages.append(
                 {
                     "role": "user",
@@ -260,8 +405,10 @@ class AgentInputBuilder:
         def _message_text(payload: Any) -> str:
             if hasattr(payload, "model_dump"):
                 payload = payload.model_dump(mode="python")
-            payload = self._json_safe(payload)
-            return json.dumps(payload, ensure_ascii=True, sort_keys=True)
+            payload = self._json_safe(payload, drop_none=True)
+            return json.dumps(
+                payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+            )
 
         for round_name, round_data in input_data.items():
             if round_name == "base" or round_name == "last_result":
@@ -293,14 +440,13 @@ class AgentInputBuilder:
                 )
 
         if "last_result" in input_data:
-            last = self._json_safe(input_data["last_result"])
             messages.append(
                 {
                     "role": "user",
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps(last, ensure_ascii=True, sort_keys=True),
+                            "text": _message_text(input_data["last_result"]),
                         }
                     ],
                 }

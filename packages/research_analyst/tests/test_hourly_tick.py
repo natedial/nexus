@@ -89,3 +89,39 @@ def test_hourly_tick_records_document_errors_as_degraded(monkeypatch):
     assert terminal["status"] == "degraded"
     assert terminal["stats"]["error_count"] == 1
     assert terminal["error_text"] == "analysis_batch_failed"
+
+
+def test_hourly_tick_loads_env_files_before_reading_settings(monkeypatch):
+    loaded = []
+
+    def fake_load_env_files():
+        loaded.append(True)
+        monkeypatch.setenv("RESEARCH_ANALYST_RUN_BATCH_LIMIT", "4")
+        monkeypatch.setenv("RESEARCH_ANALYST_MAX_BATCHES_PER_TICK", "1")
+        monkeypatch.setenv("RESEARCH_ANALYST_FORECAST_UPLOAD_LIMIT", "10")
+
+    monkeypatch.delenv("RESEARCH_ANALYST_RUN_BATCH_LIMIT", raising=False)
+    monkeypatch.delenv("RESEARCH_ANALYST_MAX_BATCHES_PER_TICK", raising=False)
+    monkeypatch.delenv("RESEARCH_ANALYST_FORECAST_UPLOAD_LIMIT", raising=False)
+    monkeypatch.setattr(
+        "research_analysis_layer.hourly_tick.load_env_files", fake_load_env_files
+    )
+
+    calls = []
+
+    def runner(arguments, **kwargs):
+        calls.append(arguments)
+        return _completed(
+            {
+                "document_count": 0,
+                "success_count": 0,
+                "skipped_count": 0,
+                "error_count": 0,
+            }
+        )
+
+    ops = FakeOps()
+    assert run_tick(runner=runner, ops=ops) == 0
+    assert loaded == [True]
+    assert calls[0][-3:] == ["run", "--limit", "4"]
+    assert calls[1][-3:] == ["sync-forecasts", "--upload-limit", "10"]
