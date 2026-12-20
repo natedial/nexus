@@ -11,6 +11,8 @@ from typing import Any, Callable
 
 from research_pipeline_ops import PipelineOpsClient
 
+from research_analysis_layer.env import load_env_files
+
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -55,6 +57,7 @@ def _run_child(
 
 
 def run_tick(*, runner: Runner = subprocess.run, ops: PipelineOpsClient | None = None) -> int:
+    load_env_files()
     batch_limit = _setting("RUN_BATCH_LIMIT", 25)
     max_batches = _setting("MAX_BATCHES_PER_TICK", 8)
     forecast_limit = _setting("FORECAST_UPLOAD_LIMIT", 250)
