@@ -42,17 +42,22 @@ def _run_child(
     env: dict[str, str],
     runner: Runner,
 ) -> subprocess.CompletedProcess[str]:
+    print(
+        f"hourly_tick: running {' '.join(arguments)}",
+        file=sys.stderr,
+        flush=True,
+    )
     completed = runner(
         [sys.executable, "-m", "research_analysis_layer.main", *arguments],
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
         env=env,
         check=False,
     )
     if completed.stdout:
-        print(completed.stdout, end="")
+        print(completed.stdout, end="", flush=True)
     if completed.stderr:
-        print(completed.stderr, end="", file=sys.stderr)
+        print(completed.stderr, end="", file=sys.stderr, flush=True)
     return completed
 
 

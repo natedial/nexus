@@ -59,6 +59,8 @@ def test_hourly_tick_records_parent_run_and_heartbeat(monkeypatch):
     assert run_tick(runner=runner, ops=ops) == 0
 
     assert calls[0][1]["env"]["PIPELINE_OPS_PARENT_RUN_KEY"] == "analyst:test-run"
+    assert calls[0][1]["stdout"] is subprocess.PIPE
+    assert "capture_output" not in calls[0][1]
     assert calls[0][0][-3:] == ["run", "--limit", "2"]
     assert calls[1][0][-3:] == ["sync-forecasts", "--upload-limit", "5"]
     assert ops.heartbeats[-1][1]["stats"]["document_count"] == 1
