@@ -394,6 +394,59 @@ class PipelineOpsClient:
                 duration_ms=round((time.monotonic() - started) * 1000),
             )
 
+    @staticmethod
+    def _is_permanent_spool_error(exc: Exception) -> bool:
+        """Return True when a spool row is a poison pill that can never succeed."""
+        if isinstance(exc, (json.JSONDecodeError, KeyError, ValueError, TypeError)):
+            return True
+        return isinstance(
+            exc,
+            (
+                psycopg.errors.DataError,
+                psycopg.errors.CheckViolation,
+                psycopg.errors.NotNullViolation,
+                psycopg.errors.UndefinedColumn,
+                psycopg.errors.UndefinedTable,
+            ),
+        )
+
+    def _dead_letter_row(
+        self,
+        spool: sqlite3.Connection,
+        *,
+        row_id: int,
+        op_key: str,
+        op_type: str,
+        payload_json: str,
+        created_at: str,
+        attempts: int,
+        error: Exception,
+    ) -> None:
+        spool.execute(
+            """
+            INSERT OR IGNORE INTO spool_dead_letters (
+                op_key, op_type, payload_json, created_at, attempts, last_error, dead_lettered_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                op_key,
+                op_type,
+                payload_json,
+                created_at,
+                attempts + 1,
+                self._error(error),
+                utc_now().isoformat(),
+            ),
+        )
+        spool.execute("DELETE FROM spool_operations WHERE id = ?", (row_id,))
+        spool.commit()
+        log.warning(
+            "pipeline ops dead-lettered permanent spool failure op_type=%s op_key=%s error=%s",
+            op_type,
+            op_key,
+            self._error(error),
+        )
+
     def flush(self, *, limit: int = 1_000) -> int:
         if self.mode == "off" or not self.database_url or not self.spool_db_path.exists():
             return 0
@@ -401,22 +454,45 @@ class PipelineOpsClient:
         with self._spool_connection() as spool:
             rows = spool.execute(
                 """
-                SELECT id, op_key, op_type, payload_json
+                SELECT id, op_key, op_type, payload_json, created_at, attempts
                 FROM spool_operations
                 ORDER BY id
                 LIMIT ?
                 """,
                 (max(1, int(limit)),),
             ).fetchall()
-            for row_id, op_key, op_type, payload_json in rows:
-                envelope = {
-                    "op_key": op_key,
-                    "op_type": op_type,
-                    "payload": json.loads(payload_json),
-                }
+            for row_id, op_key, op_type, payload_json, created_at, attempts in rows:
                 try:
+                    envelope = {
+                        "op_key": op_key,
+                        "op_type": op_type,
+                        "payload": json.loads(payload_json),
+                    }
                     self._apply_envelope(envelope)
-                except Exception as exc:  # keep ordering; a dependency may be missing
+                except Exception as exc:
+                    if self.mode == "required":
+                        spool.execute(
+                            """
+                            UPDATE spool_operations
+                            SET attempts = attempts + 1, last_error = ?
+                            WHERE id = ?
+                            """,
+                            (self._error(exc), row_id),
+                        )
+                        spool.commit()
+                        raise
+                    if self._is_permanent_spool_error(exc):
+                        self._dead_letter_row(
+                            spool,
+                            row_id=row_id,
+                            op_key=op_key,
+                            op_type=op_type,
+                            payload_json=payload_json,
+                            created_at=created_at,
+                            attempts=int(attempts or 0),
+                            error=exc,
+                        )
+                        continue
                     spool.execute(
                         """
                         UPDATE spool_operations
@@ -426,8 +502,6 @@ class PipelineOpsClient:
                         (self._error(exc), row_id),
                     )
                     spool.commit()
-                    if self.mode == "required":
-                        raise
                     log.error("pipeline ops spool replay stopped: %s", self._error(exc))
                     break
                 spool.execute("DELETE FROM spool_operations WHERE id = ?", (row_id,))
@@ -440,6 +514,13 @@ class PipelineOpsClient:
             return 0
         with self._spool_connection() as spool:
             row = spool.execute("SELECT count(*) FROM spool_operations").fetchone()
+            return int(row[0]) if row else 0
+
+    def dead_letter_depth(self) -> int:
+        if not self.spool_db_path.exists():
+            return 0
+        with self._spool_connection() as spool:
+            row = spool.execute("SELECT count(*) FROM spool_dead_letters").fetchone()
             return int(row[0]) if row else 0
 
     def _submit(self, op_type: str, payload: Mapping[str, Any]) -> None:
@@ -760,6 +841,20 @@ class PipelineOpsClient:
                     created_at TEXT NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     last_error TEXT
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS spool_dead_letters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    op_key TEXT NOT NULL UNIQUE,
+                    op_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    dead_lettered_at TEXT NOT NULL
                 )
                 """
             )
