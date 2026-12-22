@@ -159,3 +159,37 @@ def test_track_stage_records_failure_and_reraises(tmp_path: Path) -> None:
     ]
     assert statuses == ["started", "failed"]
     assert client.operations[-1][1]["error_type"] == "RuntimeError"
+
+
+def test_flush_dead_letters_poison_pill_and_drains_remaining(tmp_path: Path) -> None:
+    import psycopg
+
+    client = build_client(tmp_path)
+    run_key = client.start_run(job_key="gleaner.notion", trigger_source="test")
+    client.heartbeat(run_key, stats={"seen": 1})
+    client.finish_run(run_key, status="succeeded")
+    assert client.spool_depth() == 3
+
+    replayed: list[str] = []
+    client.database_url = "postgresql://unused"
+
+    def apply(envelope):
+        if envelope["op_type"] == "start_run":
+            raise psycopg.errors.CheckViolation("bad check constraint")
+        replayed.append(envelope["op_type"])
+
+    client._apply_envelope = apply  # type: ignore[method-assign]
+    flushed = client.flush()
+
+    assert flushed == 2
+    assert replayed == ["heartbeat", "finish_run"]
+    assert client.spool_depth() == 0
+    assert client.dead_letter_depth() == 1
+    with sqlite3.connect(tmp_path / "ops.db") as connection:
+        row = connection.execute(
+            "SELECT op_type, attempts, last_error FROM spool_dead_letters"
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "start_run"
+    assert row[1] == 1
+    assert "bad check constraint" in row[2]
