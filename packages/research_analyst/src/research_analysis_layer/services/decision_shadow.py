@@ -31,6 +31,7 @@ from research_analysis_layer.models.decision_models import (
     QUESTION_SET_VERSION,
     ShadowClassificationArtifact,
 )
+from research_analysis_layer.services.decision_calibration import DecisionCalibrator
 from research_analysis_layer.services.decision_model import DecisionModel
 
 logger = logging.getLogger(__name__)
@@ -89,12 +90,14 @@ class DecisionShadowRunner:
         batch_size: int = 8,
         question_set_version: str = QUESTION_SET_VERSION,
         artifact_dir: Path | None = None,
+        calibrator: DecisionCalibrator | None = None,
     ) -> None:
         self.decision_model = decision_model
         self.store = store
         self.batch_size = batch_size
         self.question_set_version = question_set_version
         self.artifact_dir = artifact_dir
+        self.calibrator = calibrator
         self.stats = DecisionShadowStats()
         self._classifier = ShadowDecisionClassifier(
             decision_model,
@@ -200,6 +203,9 @@ class DecisionShadowRunner:
                     "excluded_unit_count": len(excluded),
                 },
             )
+
+            if self.calibrator is not None:
+                artifact = self.calibrator.calibrate_artifact(artifact)
 
             question_set_hash = (
                 artifact.question_set.content_hash

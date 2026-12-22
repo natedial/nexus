@@ -194,12 +194,18 @@ def build_app(settings: Settings) -> RunBatchPipeline:
 
     decision_shadow_runner = None
     if settings.decision_shadow_mode == "shadow":
+        from research_analysis_layer.services.decision_calibration import (
+            DecisionCalibrator,
+        )
+
         decision_model = build_decision_model(settings)
+        calibrator = DecisionCalibrator.from_path(settings.decision_calibration_path)
         decision_shadow_runner = DecisionShadowRunner(
             decision_model=decision_model,
             store=store,
             batch_size=settings.decision_shadow_batch_size,
             artifact_dir=settings.decision_shadow_dir,
+            calibrator=calibrator,
         )
 
     analyze_document = AnalyzeDocumentPipeline(
