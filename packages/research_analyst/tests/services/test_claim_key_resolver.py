@@ -131,6 +131,97 @@ class ClaimKeyResolverTest(unittest.TestCase):
         self.resolver.resolve_argument_map([node])
         self.assertEqual(node.claim_key, "claim:fed_policy:hike:down")
 
+    def test_expanded_macro_and_rates_catalog_coverage(self) -> None:
+        cases = [
+            (
+                "November CPI deceleration is temporary relief rather than durable disinflation; core inflation stays sticky.",
+                "hawkish",
+                "near term",
+                "claim:us_inflation:direction:up",
+                "near_term",
+            ),
+            (
+                "Core PCE inflation continues decelerating toward 2% over the medium term.",
+                "dovish",
+                "medium term",
+                "claim:us_inflation:direction:down",
+                "medium",
+            ),
+            (
+                "Markets are overpricing Fed rate cuts and too sanguine on easing.",
+                "hawkish",
+                "2027",
+                "claim:fed_policy:cut:down",
+                "longer",
+            ),
+            (
+                "We expect the Fed to deliver earlier rate cuts starting in Q3.",
+                "dovish",
+                "Q3",
+                "claim:fed_policy:cut:up",
+                "medium",
+            ),
+            (
+                "Recommend re-initiating UST 2s/5s flatteners.",
+                "bearish",
+                "medium-term",
+                "claim:ust_2s5s:steepen:down",
+                "medium",
+            ),
+            (
+                "US 10-year Treasury yields should move higher toward 5% by end-2027.",
+                "bearish",
+                "end-2027",
+                "claim:us_10y:yield:up",
+                "longer",
+            ),
+            (
+                "10y Treasury yields are likely to fall below forwards by 4Q28.",
+                "bullish",
+                "4Q28",
+                "claim:us_10y:yield:down",
+                "longer",
+            ),
+            (
+                "Stay long duration in US Treasuries into year-end.",
+                "bullish",
+                "year-end",
+                "claim:us_duration:stance:up",
+                "longer",
+            ),
+            (
+                "The US labor market remains near historic tights with continuing claims at a multiyear low.",
+                "hawkish",
+                "near term",
+                "claim:us_labor:strength:up",
+                "near_term",
+            ),
+            (
+                "US funding markets face modest late-October repo firming.",
+                "hawkish",
+                "near term",
+                "claim:us_funding:tightness:up",
+                "near_term",
+            ),
+        ]
+        for claim, stance, horizon, expected_key, expected_bucket in cases:
+            res = self.resolver.resolve(claim, stance=stance, horizon=horizon)
+            self.assertEqual(res.claim_key, expected_key, msg=claim)
+            self.assertEqual(res.horizon_bucket, expected_bucket, msg=claim)
+
+        # Opposing inflation views form a contradiction candidate.
+        sticky = self.resolver.resolve("Core CPI stays persistent and sticky.")
+        cooling = self.resolver.resolve("Core CPI is cooling steadily.")
+        self.assertTrue(is_contradiction_candidate(sticky.claim_key, cooling.claim_key))
+
+        # Foreign inflation / cuts still stay unresolved.
+        self.assertIsNone(
+            self.resolver.resolve(
+                "Eurozone core inflation is cooling, enabling ECB rate cuts.",
+                stance="dovish",
+            ).claim_key
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

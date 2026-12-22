@@ -113,6 +113,56 @@ class EvidenceReferentResolverTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             EvidenceReferentResolver(granularity="medium")
 
+    def test_expanded_referent_catalog_events_and_series(self) -> None:
+        self.assertEqual(
+            self.fine.resolve_text("Following the December FOMC, front-end real yields rose 4bp."),
+            "event:fomc_2026_12",
+        )
+        self.assertEqual(
+            self.coarse.resolve_text("Following the December FOMC, front-end real yields rose 4bp."),
+            "event:fomc",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("The Committee's dots shifted toward 2 or 3 hikes in 2027."),
+            "event:fomc_sep",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("November CPI report marked the third consecutive upside surprise."),
+            "event:cpi_print:november_2026",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("Core CPI rose 0.24% m/m with supercore at 0.45% m/m."),
+            "series:us_core_cpi",
+        )
+        self.assertEqual(
+            self.coarse.resolve_text("Core CPI rose 0.24% m/m with supercore at 0.45% m/m."),
+            "series:us_cpi",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("5-year breakevens narrowed by 3bp net of carry."),
+            "series:us_5y_breakevens",
+        )
+        self.assertEqual(
+            self.coarse.resolve_text("5-year breakevens narrowed by 3bp net of carry."),
+            "series:us_breakevens",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("Initial jobless claims sit 12k above their lowest level since 1969."),
+            "series:us_jobless_claims",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("UST 2s/5s flattened 8bp over the past week."),
+            "series:us_2s5s",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("SOFR printed 5bp above ON RRP at quarter-end."),
+            "series:us_sofr_funding",
+        )
+        self.assertEqual(
+            self.fine.resolve_text("2-year Treasury yields sit 20bp above forwards in 1Q27."),
+            "series:us_2y",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
