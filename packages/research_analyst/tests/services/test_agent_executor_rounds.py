@@ -1231,6 +1231,55 @@ class TestArgumentMapCoercion(unittest.TestCase):
             self.assertEqual(executor._synthesizer_prompt_stamp("synthesizer"), ("", ""))
             self.assertEqual(executor._synthesizer_prompt_stamp("not-an-agent"), ("", ""))
 
+    def test_coerce_argument_map_normalizes_evidence_kind_and_claim_type(self):
+        raw = [
+            {
+                "claim": "US 10y yields reach 5% by year-end",
+                "claim_type": "trade_idea",
+                "support_strength": "evidenced",
+                "evidence": [
+                    {
+                        "text": "Author projects 5% 10y yield by Q4",
+                        "kind": "forecast",
+                        "ref_key": "chunk-1:assertion-1",
+                    },
+                    {
+                        "text": "Exhibit 3 term premium decomposition",
+                        "kind": "figure",
+                        "ref_key": "figure:abc123",
+                    },
+                    {
+                        "text": "Unrecognized custom kind falls back cleanly",
+                        "kind": "model_output",
+                        "ref_key": "chunk-1:evidence-1",
+                    },
+                ],
+            },
+            {
+                "claim": "Unknown claim_type becomes None instead of dropping",
+                "claim_type": "macro_view",
+                "support_strength": "asserted",
+            },
+            {"rationale": "still drops when claim is missing"},
+        ]
+
+        kept = RoundExecutor._coerce_argument_map(
+            raw,
+            allowed_ref_keys={
+                "chunk-1:assertion-1",
+                "figure:abc123",
+                "chunk-1:evidence-1",
+            },
+        )
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(kept[0]["claim_type"], "recommendation")
+        self.assertEqual(
+            [e["kind"] for e in kept[0]["evidence"]],
+            ["prior_view", "chart", "data"],
+        )
+        self.assertEqual(kept[0]["support_strength"], "evidenced")
+        self.assertIsNone(kept[1]["claim_type"])
+
 
 if __name__ == "__main__":
     unittest.main()
