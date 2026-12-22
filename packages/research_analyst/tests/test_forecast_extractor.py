@@ -223,6 +223,86 @@ class ForecastExtractorTest(unittest.TestCase):
         self.assertEqual(row["release_date"], "2026-04-03")
         self.assertEqual(row["review_status"], "approved")
 
+    def test_ignores_unrelated_chunk_evidence_and_probability_transitions(self) -> None:
+        # Regression from live MS rates note (rid=2121): assertion is a UST yield
+        # table, while concatenated chunk evidence mentions core CPI, a scenario
+        # probability drop "from 21% to 6%", and a past date "on December 10".
+        source = ForecastExtractionSource(
+            research_id=2121,
+            file_id="file-2121",
+            document_hash="hash-2121",
+            source="Morgan Stanley",
+            source_date="2026-12-12",
+            document_name="ms_ust_yields.pdf",
+            document_link=None,
+            chunk_order=4,
+            assertion_order=1,
+            assertion_text="Exhibit 7: UST yields, base case minus market forwards by tenor, end-2027 and end-2028.",
+            summary_text="Exhibit 7: UST yields",
+            evidence_text=(
+                "November core CPI rose 0.2%, in line with our economists' forecast. "
+                "Our base case lowers that scenario's probability from 21% to 6%. "
+                "Our 2s10s curve sits at 10bp against 15bp on December 10."
+            ),
+            qualifier_text="base case",
+            extraction_confidence="high",
+            created_run_id=30,
+        )
+        self.assertEqual(ForecastExtractor().extract(source), [])
+
+    def test_rejects_past_reference_date_and_inverted_probability_range_on_cpi_assertion(self) -> None:
+        source = ForecastExtractionSource(
+            research_id=2121,
+            file_id="file-2121",
+            document_hash="hash-2121",
+            source="Morgan Stanley",
+            source_date="2026-12-12",
+            document_name="ms_cpi.pdf",
+            document_link=None,
+            chunk_order=4,
+            assertion_order=2,
+            assertion_text=(
+                "For December core CPI, our base case lowers the upside-tail probability "
+                "from 21% to 6% as of markets on December 10; we expect 0.20% to 0.25% m/m."
+            ),
+            summary_text="December core CPI outlook",
+            evidence_text="",
+            qualifier_text=None,
+            extraction_confidence="high",
+            created_run_id=30,
+        )
+        candidates = ForecastExtractor().extract(source)
+        self.assertEqual(len(candidates), 1)
+        c = candidates[0]
+        self.assertEqual(c.indicator_key, "us_cpi_core_mom")
+        self.assertIsNone(c.release_date)  # "on December 10" in a Dec 12 note is past, NOT 2027-12-10
+        self.assertEqual(c.period_text, "December 2026")
+        self.assertEqual(c.forecast_type, "range")
+        self.assertEqual(c.forecast_value_low, 0.20)
+        self.assertEqual(c.forecast_value_high, 0.25)
+
+    def test_rolls_january_release_date_forward_from_december_source_date(self) -> None:
+        source = ForecastExtractionSource(
+            research_id=2199,
+            file_id="file-2199",
+            document_hash="hash-2199",
+            source="Goldman Sachs",
+            source_date="2026-12-20",
+            document_name="jan_nfp.pdf",
+            document_link=None,
+            chunk_order=1,
+            assertion_order=1,
+            assertion_text="We forecast +140k jobs in NFP for January 8.",
+            summary_text="January NFP preview",
+            evidence_text="",
+            qualifier_text=None,
+            extraction_confidence="high",
+            created_run_id=31,
+        )
+        candidates = ForecastExtractor().extract(source)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].release_date, "2027-01-08")
+
 
 if __name__ == "__main__":
     unittest.main()
