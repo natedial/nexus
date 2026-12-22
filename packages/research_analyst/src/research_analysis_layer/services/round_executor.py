@@ -1401,6 +1401,135 @@ class RoundExecutor:
         updated["evidence"] = cleaned
         return updated
 
+    _VALID_EVIDENCE_KINDS = frozenset(
+        {"data", "quote", "citation", "chart", "prior_view"}
+    )
+    _EVIDENCE_KIND_ALIASES: dict[str, str] = {
+        "figure": "chart",
+        "graph": "chart",
+        "plot": "chart",
+        "exhibit": "chart",
+        "diagram": "chart",
+        "visual": "chart",
+        "table": "data",
+        "number": "data",
+        "metric": "data",
+        "statistic": "data",
+        "datapoint": "data",
+        "release": "data",
+        "series": "data",
+        "model": "data",
+        "excerpt": "quote",
+        "text": "quote",
+        "statement": "quote",
+        "passage": "quote",
+        "comment": "quote",
+        "assertion": "quote",
+        "claim": "quote",
+        "observation": "quote",
+        "causal": "quote",
+        "market_impact": "quote",
+        "policy": "quote",
+        "risk": "quote",
+        "recommendation": "quote",
+        "source": "citation",
+        "reference": "citation",
+        "ref": "citation",
+        "report": "citation",
+        "note": "citation",
+        "paper": "citation",
+        "study": "citation",
+        "doc": "citation",
+        "document": "citation",
+        "cross_doc": "citation",
+        "forecast": "prior_view",
+        "projection": "prior_view",
+        "estimate": "prior_view",
+        "prior": "prior_view",
+        "prior_call": "prior_view",
+        "prior_forecast": "prior_view",
+        "previous_view": "prior_view",
+        "consensus": "prior_view",
+        "view": "prior_view",
+        "outlook": "prior_view",
+    }
+    _VALID_CLAIM_TYPES = frozenset(
+        {
+            "observation",
+            "forecast",
+            "causal",
+            "market_impact",
+            "policy",
+            "risk",
+            "recommendation",
+        }
+    )
+    _CLAIM_TYPE_ALIASES: dict[str, str] = {
+        "trade": "recommendation",
+        "trade_idea": "recommendation",
+        "positioning": "recommendation",
+        "action": "recommendation",
+        "scenario": "risk",
+        "policy_claim": "policy",
+    }
+
+    @classmethod
+    def _normalize_claim_enums(cls, item: dict) -> dict:
+        """Coerce noisy LLM enum strings on ClaimNode instead of dropping claims."""
+        updated = item
+        changed = False
+
+        raw_ct = item.get("claim_type")
+        if raw_ct is not None and raw_ct not in cls._VALID_CLAIM_TYPES:
+            key = str(raw_ct).strip().lower().replace("-", "_").replace(" ", "_")
+            mapped_ct = (
+                key
+                if key in cls._VALID_CLAIM_TYPES
+                else cls._CLAIM_TYPE_ALIASES.get(key)
+            )
+            updated = dict(updated)
+            updated["claim_type"] = mapped_ct
+            changed = True
+            logger.debug(
+                "argument_map: normalized claim_type %r -> %r", raw_ct, mapped_ct
+            )
+
+        evidence = updated.get("evidence")
+        if isinstance(evidence, list):
+            new_ev: list[Any] = []
+            ev_changed = False
+            for ref in evidence:
+                if isinstance(ref, dict) and "kind" in ref:
+                    raw_kind = ref.get("kind")
+                    if raw_kind not in cls._VALID_EVIDENCE_KINDS:
+                        key = (
+                            str(raw_kind or "")
+                            .strip()
+                            .lower()
+                            .replace("-", "_")
+                            .replace(" ", "_")
+                        )
+                        if key in cls._VALID_EVIDENCE_KINDS:
+                            mapped_kind = key
+                        else:
+                            mapped_kind = cls._EVIDENCE_KIND_ALIASES.get(key, "data")
+                            logger.debug(
+                                "argument_map: normalized evidence.kind %r -> %r",
+                                raw_kind,
+                                mapped_kind,
+                            )
+                        ref = dict(ref)
+                        ref["kind"] = mapped_kind
+                        ev_changed = True
+                new_ev.append(ref)
+            if ev_changed:
+                if not changed:
+                    updated = dict(updated)
+                updated["evidence"] = new_ev
+                changed = True
+
+        return updated
+
     @classmethod
     def _coerce_argument_map(
         cls,
@@ -1424,6 +1553,7 @@ class RoundExecutor:
             if not isinstance(item, dict):
                 logger.warning("argument_map: dropping non-object item")
                 continue
+            item = cls._normalize_claim_enums(item)
             if allowed_ref_keys is not None:
                 item = cls._clear_unknown_ref_keys(item, allowed)
             try:
