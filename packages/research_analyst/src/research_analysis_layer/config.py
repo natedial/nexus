@@ -179,6 +179,7 @@ class Settings:
     decision_shadow_mode: str = "off"
     decision_shadow_batch_size: int = 8
     decision_shadow_dir: Path | None = None
+    decision_calibration_path: Path | None = None
     decision_model_provider: str = "fake"
     jev_enabled: bool = False
     jev_api_key: str | None = None
@@ -343,6 +344,11 @@ class Settings:
             decision_shadow_dir=(
                 Path(env("DECISION_SHADOW_DIR"))
                 if env("DECISION_SHADOW_DIR")
+                else None
+            ),
+            decision_calibration_path=(
+                Path(env("DECISION_CALIBRATION_PATH"))
+                if env("DECISION_CALIBRATION_PATH")
                 else None
             ),
             decision_model_provider=(

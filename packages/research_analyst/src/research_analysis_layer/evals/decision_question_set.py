@@ -20,8 +20,11 @@ STATEMENT_TYPE_QUESTION_ID = "statement_type"
 
 STATEMENT_TYPE_WORDING = (
     "What is the primary statement type of the target unit? Choose exactly one: "
-    "assertion (author presents a proposition as true or likely), "
-    "evidence_report (concrete datum, quote, chart/citation, or prior event), "
+    "assertion (author advances an evaluative proposition, forecast, explanation, "
+    "or judgment as true or likely, even when citing a supporting figure inside "
+    "the sentence), "
+    "evidence_report (primarily reports a concrete datum, quote, chart/citation, "
+    "or prior event without advancing an evaluative claim or forecast), "
     "question (genuinely unresolved or interrogative), "
     "recommendation (action, policy, position, or trade, including advice to "
     "hold, wait, or not act, however phrased, e.g. 'we see no reason to "
@@ -88,6 +91,18 @@ SUBTYPE_NOUL_CRITERIA: dict[str, dict[str, str]] = {
             "Reports or forecasts a market variable or market mood without saying "
             "what drives it, e.g. 'the curve steepened 35bp', 'yields should fall', "
             "or 'markets appear unsettled'; or makes no claim about markets."
+        ),
+    },
+    "is_risk_or_scenario": {
+        "true": (
+            "Explicitly frames a downside/upside risk, tail risk, contingency "
+            "('if X happens, then Y'), or named alternative scenario (e.g. "
+            "'bull case', 'bear case', 'recession risk', 'left-tail risk to rates')."
+        ),
+        "false": (
+            "States a baseline view, factual observation, or ordinary hedged "
+            "forecast ('likely', 'may', 'could', 'appear') without naming a "
+            "distinct risk, contingency, or alternative scenario."
         ),
     },
     "is_trade_or_action": {
