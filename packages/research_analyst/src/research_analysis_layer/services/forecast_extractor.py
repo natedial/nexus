@@ -39,28 +39,56 @@ class ForecastExtractor:
         "december": 12,
     }
 
+    _PCT_BOUNDS: dict[str, tuple[float, float]] = {
+        "us_unemployment_rate": (1.0, 20.0),
+        "us_cpi_core_mom": (-3.0, 3.0),
+        "us_cpi_headline_mom": (-3.0, 3.0),
+        "us_cpi_core_yoy": (-5.0, 15.0),
+        "us_cpi_headline_yoy": (-5.0, 15.0),
+    }
+
     def extract(self, source: ForecastExtractionSource) -> list[ForecastCandidateDraft]:
-        text = " ".join(
+        primary_text = " ".join(
             part.strip()
-            for part in [source.summary_text, source.assertion_text, source.evidence_text]
+            for part in [source.summary_text, source.assertion_text]
             if part and part.strip()
         )
-        indicator = self._detect_indicator(text)
+        # Detect the indicator strictly from the assertion itself rather than
+        # the concatenated chunk evidence blob, which can contain unrelated
+        # paragraphs from the same page/section.
+        indicator = self._detect_indicator(primary_text)
         if indicator is None:
             return []
 
-        release_date = self._extract_release_date(text, source.source_date)
-        period_text = self._extract_period_text(text, source.source_date)
+        evidence_text = (source.evidence_text or "").strip()
+        release_date = self._extract_release_date(primary_text, source.source_date)
+        if release_date is None and evidence_text:
+            release_date = self._extract_release_date(
+                self._indicator_sentences(evidence_text, indicator["indicator_key"]),
+                source.source_date,
+            )
+        period_text = self._extract_period_text(primary_text, source.source_date)
+        if period_text is None and evidence_text:
+            period_text = self._extract_period_text(
+                self._indicator_sentences(evidence_text, indicator["indicator_key"]),
+                source.source_date,
+            )
         if release_date is None and period_text is None:
             return []
-        forecast = self._extract_forecast_value(text, indicator["indicator_key"])
+
+        forecast = self._extract_forecast_value(primary_text, indicator["indicator_key"])
+        if forecast is None and evidence_text:
+            forecast = self._extract_forecast_value(
+                self._indicator_sentences(evidence_text, indicator["indicator_key"]),
+                indicator["indicator_key"],
+            )
         if forecast is None:
             forecast = {
                 "forecast_type": "directional",
                 "forecast_value_numeric": None,
                 "forecast_value_low": None,
                 "forecast_value_high": None,
-                "forecast_value_text": self._extract_directional_text(text),
+                "forecast_value_text": self._extract_directional_text(primary_text),
                 "forecast_unit": None,
             }
 
@@ -177,9 +205,16 @@ class ForecastExtractor:
         except ValueError:
             return None
         if match.group("year") is None and resolved < source_day:
-            try:
-                resolved = date(year + 1, month, day)
-            except ValueError:
+            # Only roll a year-less date into the next calendar year across a
+            # genuine year boundary (e.g., Dec note referencing Jan/Feb release).
+            # Otherwise a date earlier than source_date (like "on December 10"
+            # in a Dec 12 note) is a past reference, not next year's release.
+            if source_day.month >= 11 and month <= 2:
+                try:
+                    resolved = date(year + 1, month, day)
+                except ValueError:
+                    return None
+            else:
                 return None
         return resolved.isoformat()
 
@@ -189,7 +224,8 @@ class ForecastExtractor:
             r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|"
             r"nov(?:ember)?|dec(?:ember)?)\s+"
             r"(?:(?P<year>\d{4})\s+)?"
-            r"(?:nfp|nonfarm payrolls?|payrolls|cpi|inflation|retail sales|unemployment)\b",
+            r"(?:(?:core|headline)\s+)?"
+            r"(?:nfp|nonfarm payrolls?|payrolls|cpi|pce|inflation|retail sales|unemployment)\b",
             text,
             re.IGNORECASE,
         )
@@ -287,40 +323,46 @@ class ForecastExtractor:
                     "forecast_unit": "jobs",
                 }
 
-        if indicator_key in {
-            "us_unemployment_rate",
-            "us_cpi_core_yoy",
-            "us_cpi_core_mom",
-            "us_cpi_headline_yoy",
-            "us_cpi_headline_mom",
-        }:
+        if indicator_key in self._PCT_BOUNDS:
+            low_bound, high_bound = self._PCT_BOUNDS[indicator_key]
+            scoped = self._indicator_sentences(text, indicator_key) or text
             if indicator_key == "us_unemployment_rate":
                 unemployment_match = re.search(
                     r"unemployment rate[^.%]{0,40}?(?:at|to|of|was|around)?\s*(?P<value>[+-]?\d+(?:\.\d+)?)\s*%",
-                    text,
+                    scoped,
                     re.IGNORECASE,
                 )
                 if unemployment_match:
-                    return {
-                        "forecast_type": "point",
-                        "forecast_value_numeric": float(unemployment_match.group("value")),
-                        "forecast_value_low": None,
-                        "forecast_value_high": None,
-                        "forecast_value_text": unemployment_match.group(0).strip(),
-                        "forecast_unit": "%",
-                    }
-            range_match = re.search(
+                    val = float(unemployment_match.group("value"))
+                    if low_bound <= val <= high_bound:
+                        return {
+                            "forecast_type": "point",
+                            "forecast_value_numeric": val,
+                            "forecast_value_low": None,
+                            "forecast_value_high": None,
+                            "forecast_value_text": unemployment_match.group(0).strip(),
+                            "forecast_unit": "%",
+                        }
+            for range_match in re.finditer(
                 r"(?P<first>[+-]?\d+(?:\.\d+)?)\s*%\s*(?:to|-)\s*"
                 r"(?P<second>[+-]?\d+(?:\.\d+)?)\s*%",
-                text,
+                scoped,
                 re.IGNORECASE,
-            )
-            if range_match:
+            ):
+                prefix = scoped[max(0, range_match.start() - 40) : range_match.start()].lower()
+                if re.search(r"\b(?:from|probability|chance|odds)\b", prefix):
+                    continue
+                first = float(range_match.group("first"))
+                second = float(range_match.group("second"))
+                if first > second:
+                    continue
+                if not (low_bound <= first <= high_bound and low_bound <= second <= high_bound):
+                    continue
                 return {
                     "forecast_type": "range",
                     "forecast_value_numeric": None,
-                    "forecast_value_low": float(range_match.group("first")),
-                    "forecast_value_high": float(range_match.group("second")),
+                    "forecast_value_low": first,
+                    "forecast_value_high": second,
                     "forecast_value_text": range_match.group(0).strip(),
                     "forecast_unit": "%",
                 }
@@ -330,33 +372,59 @@ class ForecastExtractor:
                     r"(?P<value>[+-]?\d+(?:\.\d+)?)\s*%\s+"
                     r"(?:increase|rise|gain)[^.]{0,60}?"
                     r"(?:core\s+)?cpi",
-                    text,
+                    scoped,
                     re.IGNORECASE,
                 )
                 if cpi_mom_match:
+                    val = float(cpi_mom_match.group("value"))
+                    if low_bound <= val <= high_bound:
+                        return {
+                            "forecast_type": "point",
+                            "forecast_value_numeric": val,
+                            "forecast_value_low": None,
+                            "forecast_value_high": None,
+                            "forecast_value_text": cpi_mom_match.group(0).strip(),
+                            "forecast_unit": "%",
+                        }
+            for point_match in re.finditer(
+                r"(?P<value>[+-]?\d+(?:\.\d+)?)\s*%",
+                scoped,
+                re.IGNORECASE,
+            ):
+                prefix = scoped[max(0, point_match.start() - 40) : point_match.start()].lower()
+                if re.search(r"\b(?:probability|chance|odds)\b", prefix):
+                    continue
+                val = float(point_match.group("value"))
+                if low_bound <= val <= high_bound:
                     return {
                         "forecast_type": "point",
-                        "forecast_value_numeric": float(cpi_mom_match.group("value")),
+                        "forecast_value_numeric": val,
                         "forecast_value_low": None,
                         "forecast_value_high": None,
-                        "forecast_value_text": cpi_mom_match.group(0).strip(),
+                        "forecast_value_text": point_match.group(0).strip(),
                         "forecast_unit": "%",
                     }
-            point_match = re.search(
-                r"(?P<value>[+-]?\d+(?:\.\d+)?)\s*%",
-                text,
-                re.IGNORECASE,
-            )
-            if point_match:
-                return {
-                    "forecast_type": "point",
-                    "forecast_value_numeric": float(point_match.group("value")),
-                    "forecast_value_low": None,
-                    "forecast_value_high": None,
-                    "forecast_value_text": point_match.group(0).strip(),
-                    "forecast_unit": "%",
-                }
         return None
+
+    @staticmethod
+    def _indicator_sentences(text: str, indicator_key: str) -> str:
+        """Return only sentences mentioning the target indicator."""
+        if not text:
+            return ""
+        patterns = {
+            "us_nfp": r"\b(?:nfp|nonfarm payrolls?|payrolls?)\b",
+            "us_unemployment_rate": r"\bunemployment rate\b",
+            "us_cpi_core_yoy": r"\bcore\s+cpi\b",
+            "us_cpi_core_mom": r"\bcore\s+cpi\b",
+            "us_cpi_headline_yoy": r"\bcpi\b",
+            "us_cpi_headline_mom": r"\bcpi\b",
+        }
+        pattern = patterns.get(indicator_key)
+        if not pattern:
+            return text
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
+        matched = [s.strip() for s in sentences if re.search(pattern, s, re.IGNORECASE)]
+        return " ".join(matched)
 
     @staticmethod
     def _scale_number(value: str, suffix: str | None) -> float:
